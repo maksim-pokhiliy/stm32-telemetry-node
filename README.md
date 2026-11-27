@@ -41,7 +41,7 @@ All firmware code in this repo is hand-written as part of the learning process (
    +----------------------------------------------------------+
 ```
 
-Telemetry frame format: TBD. The choice and its reasoning go into [docs/DECISIONS.md](docs/DECISIONS.md) when M6 starts; the format is the contract between this repo and the host repo. The rangefinder interface (UART or I2C) is decided at M10, same place.
+Telemetry frame format: binary messages framed with COBS and a zero delimiter, each with a two-byte header of frame type and protocol version and a CRC-16/IBM-3740, multi-byte fields little-endian. The choice and its reasoning are in [D-012](docs/DECISIONS.md), and the detailed specification is being written in [docs/TELEMETRY.md](docs/TELEMETRY.md): the byte layouts of the frames are not specified yet, and the firmware still sends the M5 text. The format is the contract between this repo and the host repo. The rangefinder interface (UART or I2C) is decided at M10 and goes into the same decision log.
 
 The board has no network interface and the firmware gets no network stack: its link to the world is the UART. The PC is the gateway. It runs the bridge that publishes frames to a managed MQTT broker, and the browser subscribes over WebSockets. The public dashboard replays a recorded session while the board is off and switches to live when it is on ([D-005](docs/DECISIONS.md)).
 

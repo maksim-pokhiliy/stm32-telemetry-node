@@ -119,7 +119,7 @@ Decision log for choices that are expensive to reverse: telemetry frame format, 
 ### D-010: Module boundaries, two boot modes in one image, one time API
 
 - Date: 2026-11-27
-- Status: accepted
+- Status: accepted; the reason for the button over a build parameter is given in the context of D-012
 
 **Context.** By the end of M4 `src/startup.c` was 1189 lines: the reset handler and the vector table, the SysTick handler and its set-up, the temperature conversion, the bus scan, the 712-line bus self-test, the stream, the report and `main`, plus four experiments nothing called. The self-test ran on every boot after the sensor driver had configured the MPU-6050, took about 0.8 s and wrote the sensor's power register 204 times. The tick was a global that any module could write, and two modules each had their own delay loop. M5 adds a second sensor, so the file was split first, on 24 and 25 Nov 2026, and the choices are written up here at the close of the milestone. For the bench tests two shapes were on the table: (A) a build parameter, so that the default image carries no tests, which the reviewer had suggested; (B) one image that always carries the tests and chooses at boot whether to run them.
 
@@ -137,3 +137,57 @@ Decision log for choices that are expensive to reverse: telemetry frame format, 
 **Decision.** The sensor is the one at address 0x76 with id 0x58. It runs in normal mode with the settings of the datasheet row "handheld device low-power": pressure oversampling ×16, temperature oversampling ×2, IIR filter coefficient 4, standby 62.5 ms, written as 0x28 to `config` and 0x57 to `ctrl_meas`. The nominal output rate is 10 Hz, and the application polls every 100 ms without synchronising to the sensor, so a poll may see the same measurement twice or skip one. `bmp280_init` resets the sensor by command, waits 2 ms and then polls `im_update` within a budget of 5 ms. The calibration is private to `src/bmp280.c`; a getter returns a pointer to const, and NULL until the init has succeeded. Raw counts are `uint32_t`. The temperature comes out as `int32_t` in hundredths of a degree Celsius by the 32-bit formula, the pressure as `uint32_t` in Q24.8, that is in 1/256 Pa, by the 64-bit formula. The compensation is pure arithmetic inside `src/bmp280.c`: it takes the calibration as a parameter and keeps `t_fine` local. `bmp280_compensate` computes the temperature and the pressure of one raw sample and writes the result only if both succeeded. This refines D-009: the calibration and the compensation that are specific to the BMP280 belong to its driver, and the raw counts stay available to the caller.
 
 **Consequences.** The application gets physical units from the barometer and raw counts from the MPU-6050, whose one-line conversion stays outside its driver, so the two drivers no longer follow the same rule and D-009 is read together with this entry. A 64-bit division is not an instruction on this core: it pulls `__udivmoddi4` from libgcc, 700 bytes, and the pressure function itself is 506. No floating point entered the firmware, so the FPU question that D-007 left for M5 stays open. The formulas shift negative values to the right, which C leaves to the implementation; the driver pins the behaviour it needs with static assertions and writes the left shifts of values that can be negative as multiplications. With the calibration of this unit no raw value can overflow an intermediate; with arbitrary corrupted coefficients that is not guaranteed. The exact integer result for the datasheet example is 25767233, three counts below the 25767236 printed in the figure of 3.12, and the self-test expects the former. The polling is not synchronised, and the standby time of the sensor is specified only to ±25% (Table 2), so the stream cannot promise one fresh measurement per sample. An identical pair of raw values proves nothing either way: at the acceptance the filtered output repeated by coincidence about one time in eight. A sensor that was reset, or whose measurement is skipped, delivers 0x80000, which the compensation accepts as a valid input. What makes a sample valid, and how a frame says so, is decided with the M6 frame format.
+
+### D-012: Binary telemetry framing and compatibility
+
+- Date: 2026-11-27
+- Status: accepted
+
+**Context.** M6 replaces the normal-mode text stream with binary telemetry consumed by the host repository. The receiver must find message boundaries when attaching mid-stream or after a reset, check message integrity, distinguish measurement and service messages, and skip unsupported messages without losing the stream. Three framing approaches were considered: a marker with an explicit length, delimiter escaping such as SLIP, and COBS with a zero delimiter. The stream has to serve both boot modes of D-010. The reason for that choice is not stated in D-010 itself: the button gives one image for both modes, while a build parameter gives two different binaries.
+
+**Decision.** Use COBS with a trailing zero byte as the frame delimiter.
+
+Before COBS encoding, every message consists of a common header, the data of its type, and a two-byte CRC. The common header is exactly two bytes:
+
+- byte 0: frame type, unsigned 8-bit;
+- byte 1: protocol version, unsigned 8-bit.
+
+The initial protocol version is 0x01. The initial frame types are:
+
+- 0x01 SAMPLE: the results of one sensor polling round, nominally every 100 ms;
+- 0x02 DIAG: diagnostic information, nominally once per second;
+- 0x03 CALIB: BMP280 calibration coefficients, sent once after each successful BMP280 initialization.
+
+Each supported type and version has a fixed decoded length defined by the detailed protocol specification. There is no length field in the header.
+
+All multibyte integer fields, including the CRC field, use little-endian byte order.
+
+The checksum algorithm is CRC-16/IBM-3740:
+
+- width = 16;
+- poly = 0x1021;
+- init = 0xFFFF;
+- refin = false;
+- refout = false;
+- xorout = 0x0000;
+- check = 0x29B1.
+
+The check value applies to the nine ASCII bytes of "123456789", without a terminating zero or newline. The expected CRC of an empty input is 0xFFFF.
+
+The CRC covers every serialized byte of the common header and type-specific data, in message order. It excludes the CRC field itself, COBS code bytes, and the external zero delimiter. The CRC occupies the final two bytes before COBS encoding.
+
+The formation order is: serialize header and data, calculate CRC, append its two little-endian bytes, COBS-encode the complete message including CRC, append 0x00.
+
+The receiver skips unsupported frame types and protocol versions. It discards malformed COBS candidates, known messages with an incorrect decoded length, and messages that fail CRC validation. Empty segments between zero delimiters are ignored. Measurements from rejected or unsupported candidates are not used.
+
+A new frame type is a compatible extension when the common framing rules and all existing type definitions remain unchanged. Adding, removing, reordering or changing the meaning of fields in an existing type requires a new protocol version. Changes to units, scales or sensor-status encodings also require a new version.
+
+NORMAL may emit one short text line during startup. A zero delimiter is sent after that text and before the first binary frame. After the transition, NORMAL emits only binary frames, including error and diagnostic information. SELFTEST remains textual for its entire run, including measurements after the tests.
+
+COBS was selected for its small, bounded overhead and straightforward boundary recovery. The marker-and-length alternative was rejected because a marker can occur inside data and requires more involved recovery from false candidates. SLIP was rejected because its expansion depends on the contents and can double the encoded body. A separate length field was omitted because COBS provides the received boundary and each supported type has a fixed expected decoded length.
+
+**Consequences.** The host can attach mid-stream and resume at subsequent frame boundaries, but finding a delimiter does not validate a message. Losing a delimiter can merge two adjacent messages, so the format does not promise that every lost byte costs only one frame. Integrity checks and sensor validity remain separate: a message that passes CRC can still report an unusable measurement.
+
+A host that misses CALIB can use valid compensated temperature and pressure from SAMPLE, but cannot independently verify BMP280 compensation from raw values until it obtains the coefficients. Host commands and requested retransmission are outside M6.
+
+The detailed specification must still define the exact data layouts, numeric sensor-status codes, invalid-field contents, sequence and timestamp semantics, reset and wraparound rules, diagnostic reporting intervals, and maximum message sizes. These details and a complete reference frame must be documented and committed before implementation.
