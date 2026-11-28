@@ -167,3 +167,67 @@ size_t telemetry_encode_sample_wire(const telemetry_sample_t *sample,
   out[encoded_len] = 0x00u;
   return encoded_len + 1u;
 }
+
+size_t telemetry_encode_calib(const telemetry_calib_t *calib, uint8_t *out,
+                              size_t capacity) {
+  if (calib == NULL || out == NULL || capacity < TELEMETRY_CALIB_LEN) {
+    return 0u;
+  }
+
+  uint8_t *p = out;
+
+  *p++ = 0x03u;
+  *p++ = 0x01u;
+
+  write_u16_le(p, calib->dig_T1);
+  p += 2;
+  write_u16_le(p, (uint16_t)calib->dig_T2);
+  p += 2;
+  write_u16_le(p, (uint16_t)calib->dig_T3);
+  p += 2;
+  write_u16_le(p, calib->dig_P1);
+  p += 2;
+  write_u16_le(p, (uint16_t)calib->dig_P2);
+  p += 2;
+  write_u16_le(p, (uint16_t)calib->dig_P3);
+  p += 2;
+  write_u16_le(p, (uint16_t)calib->dig_P4);
+  p += 2;
+  write_u16_le(p, (uint16_t)calib->dig_P5);
+  p += 2;
+  write_u16_le(p, (uint16_t)calib->dig_P6);
+  p += 2;
+  write_u16_le(p, (uint16_t)calib->dig_P7);
+  p += 2;
+  write_u16_le(p, (uint16_t)calib->dig_P8);
+  p += 2;
+  write_u16_le(p, (uint16_t)calib->dig_P9);
+  p += 2;
+
+  uint16_t crc = crc16_ibm3740(out, 26u);
+  write_u16_le(p, crc);
+
+  return TELEMETRY_CALIB_LEN;
+}
+
+size_t telemetry_encode_calib_wire(const telemetry_calib_t *calib, uint8_t *out,
+                                   size_t capacity) {
+  if (out == NULL || capacity < TELEMETRY_CALIB_WIRE_LEN) {
+    return 0u;
+  }
+
+  uint8_t decoded[TELEMETRY_CALIB_LEN];
+  size_t decoded_len = telemetry_encode_calib(calib, decoded, sizeof decoded);
+  if (decoded_len != TELEMETRY_CALIB_LEN) {
+    return 0u;
+  }
+
+  size_t encoded_len =
+      telemetry_cobs_encode(decoded, decoded_len, out, capacity - 1u);
+  if (encoded_len == 0u) {
+    return 0u;
+  }
+
+  out[encoded_len] = 0x00u;
+  return encoded_len + 1u;
+}

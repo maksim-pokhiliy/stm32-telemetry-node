@@ -42,6 +42,7 @@ static void bmp_press_selftest(void);
 static void crc16_selftest(void);
 static void telemetry_sample_selftest(void);
 static void telemetry_cobs_selftest(void);
+static void telemetry_calib_selftest(void);
 static void i2c_test_verdict(const char *label, bool is_passed);
 static uint32_t i2c_scan(void);
 static void i2c_selftest(void);
@@ -1371,10 +1372,94 @@ static void telemetry_cobs_selftest(void) {
   uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
 }
 
+static void telemetry_calib_selftest(void) {
+  static const telemetry_calib_t etalon_calib = {
+      .dig_T1 = 28492,
+      .dig_T2 = 26521,
+      .dig_T3 = 50,
+      .dig_P1 = 36606,
+      .dig_P2 = -10638,
+      .dig_P3 = 3024,
+      .dig_P4 = 7007,
+      .dig_P5 = -114,
+      .dig_P6 = -7,
+      .dig_P7 = 15500,
+      .dig_P8 = -14600,
+      .dig_P9 = 6000,
+  };
+
+  static const uint8_t wire30_etalon[30] = {
+      0x08, 0x03, 0x01, 0x4C, 0x6F, 0x99, 0x67, 0x32, 0x15, 0xFE,
+      0x8E, 0x72, 0xD6, 0xD0, 0x0B, 0x5F, 0x1B, 0x8E, 0xFF, 0xF9,
+      0xFF, 0x8C, 0x3C, 0xF8, 0xC6, 0x70, 0x17, 0xB8, 0x7F, 0x00};
+
+  uint8_t buf[64];
+  bool is_passed;
+  size_t len;
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_calib_wire(&etalon_calib, buf, 64u);
+  is_passed = (len == 30u);
+  for (uint32_t i = 0u; i < 30u; i++) {
+    if (buf[i] != wire30_etalon[i]) {
+      is_passed = false;
+    }
+  }
+  for (uint32_t i = 30u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry control CALIB: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_calib_wire(&etalon_calib, buf, 29u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry CALIB capacity 29: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_calib(NULL, buf, 64u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry CALIB NULL: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_calib_wire(NULL, buf, 64u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry CALIB wire NULL: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+}
+
 void selftest_run(void) {
   crc16_selftest();
   telemetry_sample_selftest();
   telemetry_cobs_selftest();
+  telemetry_calib_selftest();
   mpu_temp_selftest();
   bmp_temp_selftest();
   bmp_press_selftest();
