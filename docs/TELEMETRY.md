@@ -1,8 +1,8 @@
 # Telemetry protocol v1
 
-What the board sends to the host over the UART from M6 on. This file is the detailed protocol specification that [D-012](DECISIONS.md) refers to. D-012 holds the framing decision and its reasoning: COBS with a zero delimiter, the common header, the CRC, the byte order, and the receiver, compatibility and text rules. This file adds the byte layouts of the three frame types, the sensor status codes, the rules for the sequence number, the timestamps and the counters, the order of the receiver's checks, the size bounds and a reference SAMPLE frame.
+What the board sends to the host over the UART from M6 on. This file is the detailed protocol specification that [D-012](DECISIONS.md) refers to. D-012 holds the framing decision and its reasoning: COBS with a zero delimiter, the common header, the CRC, the byte order, and the receiver, compatibility and text rules. This file adds the byte layouts of the three frame types, the sensor status codes, the rules for the sequence number, the timestamps and the counters, the sender's rules after a failed transmission, the order of the receiver's checks, the size bounds and two reference frames, a SAMPLE and a CALIB.
 
-State on 28 Nov 2026: the specification of protocol version 1 and its reference SAMPLE are complete. D-012 and the general rules date from 27 Nov 2026. The detailed tables and the reference frame were agreed during the M6 work and written into this file on 28 Nov 2026, after D-012 was committed. Documenting the format does not mean that the implementation or the acceptance of M6 is complete: the firmware still sends the M5 text. Section 13 lists what this specification does not decide.
+State on 28 Nov 2026: the specification of protocol version 1 and its reference SAMPLE are complete. D-012 and the general rules date from 27 Nov 2026. The detailed tables and the reference frame were agreed during the M6 work and written into this file on 28 Nov 2026, after D-012 was committed. The rules for a failed transmission in sections 2.1 and 7.3 were decided later the same day and added together with the reference CALIB of section 7.4. Documenting the format does not mean that the implementation or the acceptance of M6 is complete: the committed firmware still sends the M5 text, and the build that sent the captured frame of section 7.4 is not committed. Section 13 lists what this specification does not decide.
 
 ## 1. Scope and terminology
 
@@ -68,6 +68,18 @@ The version 1 receiver bounds are therefore:
 - Maximum complete wire frame: **48 bytes**.
 
 These are different quantities and must not be used interchangeably.
+
+### 2.1. Frame boundary recovery after a failed transmission
+
+After a failed frame transmission, the sender abandons the remaining bytes of that frame. Before transmitting another frame, it must successfully transmit a separate zero delimiter, including waiting for TC. If transmitting that delimiter fails, no useful frame is transmitted in that attempt. The boundary-recovery requirement remains active.
+
+The same boundary-recovery requirement applies after the NORMAL startup text. Extra zero delimiters are harmless because the receiver ignores empty segments.
+
+SAMPLE sequence numbers are not reused after unsuccessful transmission. A transmission failure does not necessarily imply that the receiver lost the frame.
+
+TC is the transmission complete flag in the status register of the USART (RM0383, section 19.6.1). The delimiter counts as transmitted when the transmitter reports the transmission complete, not when the byte has been written to the data register.
+
+The delimiter ends whatever candidate the receiver has collected from the abandoned frame or from the text, so those bytes cannot join the next frame. Section 8.1 holds the receiver's treatment of empty segments, section 4.3 the sequence-number rule and section 10 the startup text.
 
 ## 3. CRC
 
@@ -375,6 +387,70 @@ If the host misses CALIB, it may still use the compensated `temp_centi` and `pre
 
 M6 does not define a host request command, UART receive command protocol, periodic CALIB retransmission, or guaranteed delivery mechanism.
 
+### 7.3. Transmission priority and failure
+
+After successful BMP280 initialization, CALIB takes transmission priority over the first SAMPLE using that calibration.
+
+Failure to transmit the required preliminary delimiter does not count as an attempt to transmit CALIB itself. CALIB remains pending.
+
+Once transmission of the CALIB frame itself has been attempted, it is not automatically retransmitted, regardless of the UART result. Subsequent SAMPLE frames may be transmitted after the boundary has been restored.
+
+No guaranteed delivery, periodic retransmission or host request mechanism is introduced.
+
+The preliminary delimiter is the one that section 2.1 requires after the startup text or after a failed frame.
+
+### 7.4. Reference CALIB
+
+A byte-level reference for the layout of section 7.1. Unlike the reference SAMPLE of section 11 it is not synthetic: the coefficients are those of the author's BMP280, as recorded in [HARDWARE.md](HARDWARE.md). Another sensor has other coefficients and gives other bytes.
+
+| Field | Value | Wire bytes |
+|---|---:|---|
+| `dig_T1` | 28492 | `4C 6F` |
+| `dig_T2` | 26521 | `99 67` |
+| `dig_T3` | 50 | `32 00` |
+| `dig_P1` | 36606 | `FE 8E` |
+| `dig_P2` | -10638 | `72 D6` |
+| `dig_P3` | 3024 | `D0 0B` |
+| `dig_P4` | 7007 | `5F 1B` |
+| `dig_P5` | -114 | `8E FF` |
+| `dig_P6` | -7 | `F9 FF` |
+| `dig_P7` | 15500 | `8C 3C` |
+| `dig_P8` | -14600 | `F8 C6` |
+| `dig_P9` | 6000 | `70 17` |
+
+Protected bytes, 26 bytes:
+
+```text
+03 01 4C 6F 99 67 32 00 FE 8E 72 D6 D0 0B 5F 1B
+8E FF F9 FF 8C 3C F8 C6 70 17
+```
+
+CRC-16/IBM-3740 over these 26 bytes:
+
+`0x7FB8`
+
+The appended CRC bytes are `B8 7F`. They occupy offsets 26 and 27 of the decoded frame.
+
+Complete decoded frame, 28 bytes:
+
+```text
+03 01 4C 6F 99 67 32 00 FE 8E 72 D6 D0 0B 5F 1B
+8E FF F9 FF 8C 3C F8 C6 70 17 B8 7F
+```
+
+The decoded frame holds one zero byte, at offset 7: the high byte of `dig_T3`. The COBS segment therefore has two blocks. The code byte `08` is followed by the seven bytes before the zero, and the code byte `15`, which is 21, by the twenty bytes after it.
+
+Complete wire frame, 30 bytes:
+
+```text
+08 03 01 4C 6F 99 67 32 15 FE 8E 72 D6 D0 0B 5F
+1B 8E FF F9 FF 8C 3C F8 C6 70 17 B8 7F 00
+```
+
+The final `00` is the external frame delimiter.
+
+The reference was calculated independently by ChatGPT and subsequently matched byte for byte by a CALIB frame captured from the physical board.
+
 ## 8. Receiver processing order
 
 The receiver uses the following order.
@@ -457,7 +533,7 @@ Types do not have independently advancing version numbers.
 
 A short boot text message is allowed. D-012 limits it to one short text line.
 
-At least one `0x00` must be transmitted after the boot text and before the first useful binary frame.
+At least one `0x00` must be transmitted after the boot text and before the first useful binary frame. The boundary-recovery requirement of section 2.1 applies to this delimiter: until it has been transmitted successfully, no useful frame is sent.
 
 After this transition, output consists only of binary protocol frames, including error and status reporting.
 
@@ -599,9 +675,11 @@ Do not add numerical thresholds or retry intervals to this specification without
 
 ### Transmission failure handling
 
-The agreed sequence-number and DIAG counter-reset semantics already specify what happens to those values when transmission fails.
+The author decided on 28 Nov 2026 what the sender does after a failed transmission, and these matters are no longer open. Section 2.1 gives the recovery of the frame boundary after a partially transmitted frame, and section 7.3 the handling of a failed CALIB transmission.
 
-They do not define CALIB retransmission, a host request protocol, or the complete recovery procedure after partially transmitted frames. Those implementation details must not be inferred as additional accepted protocol rules.
+The agreed sequence-number and DIAG counter-reset semantics of sections 4.3 and 6.3 still specify what happens to those values when transmission fails.
+
+Protocol version 1 has no guaranteed delivery, no periodic retransmission and no host request mechanism. Implementation details beyond the rules of sections 2.1 and 7.3 must not be inferred as additional accepted protocol rules.
 
 ## 14. Background: the framing choice
 
@@ -628,4 +706,4 @@ The six bytes `00 A5 C0 DB 11 22`, framed three ways by hand, without a CRC:
 
 In the COBS form the code bytes are `01` and `06`.
 
-The six bytes are an exercise in framing and not a telemetry message: they have no header and no CRC. The reference frame of the protocol is in section 11.
+The six bytes are an exercise in framing and not a telemetry message: they have no header and no CRC. The reference frames of the protocol are in sections 7.4 and 11.
