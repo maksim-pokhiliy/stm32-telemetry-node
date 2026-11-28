@@ -4,6 +4,7 @@
 #include "crc16.h"
 #include "i2c.h"
 #include "status.h"
+#include "telemetry.h"
 #include "uart.h"
 #include <stdbool.h>
 #include <stddef.h>
@@ -39,6 +40,8 @@ static void mpu_temp_selftest(void);
 static void bmp_temp_selftest(void);
 static void bmp_press_selftest(void);
 static void crc16_selftest(void);
+static void telemetry_sample_selftest(void);
+static void telemetry_cobs_selftest(void);
 static void i2c_test_verdict(const char *label, bool is_passed);
 static uint32_t i2c_scan(void);
 static void i2c_selftest(void);
@@ -990,8 +993,388 @@ static void crc16_selftest(void) {
   uart_send_message(crc_ascii != crc_flipped ? " PASS\r\n" : " FAIL\r\n");
 }
 
+static const uint8_t sample44_etalon[44] = {
+    0x01, 0x01, 0x04, 0x03, 0x02, 0x01, 0x20, 0x00, 0x10, 0x00, 0x25,
+    0x00, 0x10, 0x00, 0x00, 0xC0, 0xF1, 0x00, 0x00, 0x00, 0x40, 0xA7,
+    0x09, 0x7D, 0xFF, 0x00, 0x00, 0x83, 0x00, 0x00, 0x21, 0x43, 0x05,
+    0xDE, 0xBC, 0x0A, 0x2E, 0x09, 0x80, 0xA0, 0x86, 0x01, 0x3E, 0x19};
+
+static void telemetry_sample_selftest(void) {
+  telemetry_sample_t sample = {
+      .seq = 0x01020304u,
+      .mpu_time_ms = 0x00100020u,
+      .bmp_time_ms = 0x00100025u,
+      .mpu_status = TELEMETRY_STATUS_VALID,
+      .accel_x = -3648,
+      .accel_y = 0,
+      .accel_z = 16384,
+      .mpu_temp_centi = 2471,
+      .gyro_x = -131,
+      .gyro_y = 0,
+      .gyro_z = 131,
+      .bmp_status = TELEMETRY_STATUS_VALID,
+      .raw_press = 0x54321u,
+      .raw_temp = 0xABCDEu,
+      .temp_centi = 2350,
+      .press_q24_8 = 25600128u,
+  };
+
+  uint8_t buf[64];
+  bool is_passed;
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  size_t len = telemetry_encode_sample(&sample, buf, 64u);
+  is_passed = (len == 44u);
+  for (uint32_t i = 0u; i < 44u; i++) {
+    if (buf[i] != sample44_etalon[i]) {
+      is_passed = false;
+    }
+  }
+  for (uint32_t i = 44u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry control SAMPLE: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_sample(&sample, buf, 43u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry insufficient buffer: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  sample.mpu_status = TELEMETRY_STATUS_TIMEOUT;
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_sample(&sample, buf, 64u);
+  is_passed = (len == 44u);
+  is_passed = is_passed && (buf[2] == 0x04u && buf[3] == 0x03u &&
+                            buf[4] == 0x02u && buf[5] == 0x01u);
+  is_passed = is_passed && (buf[6] == 0x20u && buf[7] == 0x00u &&
+                            buf[8] == 0x10u && buf[9] == 0x00u);
+  is_passed = is_passed && (buf[10] == 0x25u && buf[11] == 0x00u &&
+                            buf[12] == 0x10u && buf[13] == 0x00u);
+  is_passed = is_passed && (buf[14] == TELEMETRY_STATUS_TIMEOUT);
+  for (uint32_t i = 15u; i <= 28u; i++) {
+    if (buf[i] != 0u) {
+      is_passed = false;
+    }
+  }
+  is_passed = is_passed && (buf[29] == TELEMETRY_STATUS_VALID);
+  for (uint32_t i = 0u; i < 12u; i++) {
+    if (buf[30u + i] != sample44_etalon[30u + i]) {
+      is_passed = false;
+    }
+  }
+  uint16_t expected_crc = crc16_ibm3740(buf, 42u);
+  uint16_t got_crc = (uint16_t)buf[42] | ((uint16_t)buf[43] << 8);
+  is_passed = is_passed && (got_crc == expected_crc);
+  uart_send_message("telemetry MPU TIMEOUT: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  sample.mpu_status = TELEMETRY_STATUS_VALID;
+  sample.bmp_status = TELEMETRY_STATUS_TIMEOUT;
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_sample(&sample, buf, 64u);
+  is_passed = (len == 44u);
+  is_passed = is_passed && (buf[2] == 0x04u && buf[3] == 0x03u &&
+                            buf[4] == 0x02u && buf[5] == 0x01u);
+  is_passed = is_passed && (buf[6] == 0x20u && buf[7] == 0x00u &&
+                            buf[8] == 0x10u && buf[9] == 0x00u);
+  is_passed = is_passed && (buf[10] == 0x25u && buf[11] == 0x00u &&
+                            buf[12] == 0x10u && buf[13] == 0x00u);
+  is_passed = is_passed && (buf[14] == TELEMETRY_STATUS_VALID);
+  for (uint32_t i = 0u; i < 14u; i++) {
+    if (buf[15u + i] != sample44_etalon[15u + i]) {
+      is_passed = false;
+    }
+  }
+  is_passed = is_passed && (buf[29] == TELEMETRY_STATUS_TIMEOUT);
+  for (uint32_t i = 30u; i <= 41u; i++) {
+    if (buf[i] != 0u) {
+      is_passed = false;
+    }
+  }
+  expected_crc = crc16_ibm3740(buf, 42u);
+  got_crc = (uint16_t)buf[42] | ((uint16_t)buf[43] << 8);
+  is_passed = is_passed && (got_crc == expected_crc);
+  uart_send_message("telemetry BMP TIMEOUT: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  sample.bmp_status = TELEMETRY_STATUS_VALID;
+  sample.mpu_status = 0xFFu;
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_sample(&sample, buf, 64u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry invalid status: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  sample.mpu_status = TELEMETRY_STATUS_VALID;
+  sample.raw_press = 0x100000u;
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_sample(&sample, buf, 64u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry raw out of range: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  static const uint8_t wire46_etalon[46] = {
+      0x08, 0x01, 0x01, 0x04, 0x03, 0x02, 0x01, 0x20, 0x02, 0x10, 0x02, 0x25,
+      0x02, 0x10, 0x01, 0x03, 0xC0, 0xF1, 0x01, 0x01, 0x06, 0x40, 0xA7, 0x09,
+      0x7D, 0xFF, 0x01, 0x02, 0x83, 0x01, 0x0F, 0x21, 0x43, 0x05, 0xDE, 0xBC,
+      0x0A, 0x2E, 0x09, 0x80, 0xA0, 0x86, 0x01, 0x3E, 0x19, 0x00};
+
+  sample.mpu_status = TELEMETRY_STATUS_VALID;
+  sample.bmp_status = TELEMETRY_STATUS_VALID;
+  sample.raw_press = 0x54321u;
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_sample_wire(&sample, buf, 64u);
+  is_passed = (len == 46u);
+  for (uint32_t i = 0u; i < 46u; i++) {
+    if (buf[i] != wire46_etalon[i]) {
+      is_passed = false;
+    }
+  }
+  for (uint32_t i = 46u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry full wire SAMPLE: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_sample_wire(&sample, buf, 45u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry wire capacity 45: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  sample.mpu_status = TELEMETRY_STATUS_VALID;
+  sample.mpu_temp_centi = 32768;
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_sample(&sample, buf, 64u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry temp 32768: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  sample.mpu_temp_centi = -32769;
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_sample(&sample, buf, 64u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry temp -32769: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+}
+
+static void telemetry_cobs_selftest(void) {
+  uint8_t out[64];
+  bool is_passed;
+  size_t len;
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(NULL, 0u, out, 64u);
+  is_passed = (len == 1u) && (out[0] == 0x01u);
+  for (uint32_t i = 1u; i < 64u; i++) {
+    if (out[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("cobs empty: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  static const uint8_t z1[] = {0x00};
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(z1, 1u, out, 64u);
+  is_passed = (len == 2u) && (out[0] == 0x01u) && (out[1] == 0x01u);
+  uart_send_message("cobs 00: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  static const uint8_t z2[] = {0x00, 0x00};
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(z2, 2u, out, 64u);
+  is_passed = (len == 3u) && (out[0] == 0x01u) && (out[1] == 0x01u) &&
+              (out[2] == 0x01u);
+  uart_send_message("cobs 00 00: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  static const uint8_t d1[] = {0x11, 0x22, 0x33};
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(d1, 3u, out, 64u);
+  is_passed = (len == 4u) && (out[0] == 0x04u) && (out[1] == 0x11u) &&
+              (out[2] == 0x22u) && (out[3] == 0x33u);
+  uart_send_message("cobs 11 22 33: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  static const uint8_t d2[] = {0x00, 0x11, 0x22};
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(d2, 3u, out, 64u);
+  is_passed = (len == 4u) && (out[0] == 0x01u) && (out[1] == 0x03u) &&
+              (out[2] == 0x11u) && (out[3] == 0x22u);
+  uart_send_message("cobs 00 11 22: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  static const uint8_t d3[] = {0x11, 0x22, 0x00};
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(d3, 3u, out, 64u);
+  is_passed = (len == 4u) && (out[0] == 0x03u) && (out[1] == 0x11u) &&
+              (out[2] == 0x22u) && (out[3] == 0x01u);
+  uart_send_message("cobs 11 22 00: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  static const uint8_t d4[] = {0x11, 0x22, 0x00, 0x00, 0x33, 0x00};
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(d4, 6u, out, 64u);
+  is_passed = (len == 7u) && (out[0] == 0x03u) && (out[1] == 0x11u) &&
+              (out[2] == 0x22u) && (out[3] == 0x01u) && (out[4] == 0x02u) &&
+              (out[5] == 0x33u) && (out[6] == 0x01u);
+  uart_send_message("cobs 11 22 00 00 33 00: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  static const uint8_t short_in[] = {0x11, 0x22};
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(short_in, 2u, out, 2u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (out[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("cobs insufficient capacity: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  uint8_t ones46[46];
+  for (uint32_t i = 0u; i < 46u; i++) {
+    ones46[i] = 0x11u;
+  }
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(ones46, 46u, out, 47u);
+  is_passed = (len == 47u) && (out[0] == 0x2Fu);
+  for (uint32_t i = 0u; i < 46u; i++) {
+    if (out[1u + i] != 0x11u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("cobs 46 ones capacity 47: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  uint8_t zeros46[46];
+  for (uint32_t i = 0u; i < 46u; i++) {
+    zeros46[i] = 0x00u;
+  }
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(zeros46, 46u, out, 47u);
+  is_passed = (len == 47u);
+  for (uint32_t i = 0u; i < 47u; i++) {
+    if (out[i] != 0x01u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("cobs 46 zeros capacity 47: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(ones46, 46u, out, 46u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (out[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("cobs 46 bytes capacity 46: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  uint8_t ones47[47];
+  for (uint32_t i = 0u; i < 47u; i++) {
+    ones47[i] = 0x11u;
+  }
+  for (uint32_t i = 0u; i < 64u; i++) {
+    out[i] = 0xA5u;
+  }
+  len = telemetry_cobs_encode(ones47, 47u, out, 64u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (out[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("cobs 47 input bytes: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+}
+
 void selftest_run(void) {
   crc16_selftest();
+  telemetry_sample_selftest();
+  telemetry_cobs_selftest();
   mpu_temp_selftest();
   bmp_temp_selftest();
   bmp_press_selftest();
