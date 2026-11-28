@@ -1,6 +1,7 @@
 #include "selftest.h"
 #include "bmp280.h"
 #include "conversions.h"
+#include "crc16.h"
 #include "i2c.h"
 #include "status.h"
 #include "uart.h"
@@ -37,6 +38,7 @@
 static void mpu_temp_selftest(void);
 static void bmp_temp_selftest(void);
 static void bmp_press_selftest(void);
+static void crc16_selftest(void);
 static void i2c_test_verdict(const char *label, bool is_passed);
 static uint32_t i2c_scan(void);
 static void i2c_selftest(void);
@@ -937,7 +939,59 @@ static void i2c_selftest(void) {
   i2c_test_verdict("test 19 (100x 24-byte calib)", is_full100_passed);
 }
 
+static void crc16_selftest(void) {
+  static const uint8_t sample42[42] = {
+      0x01, 0x01, 0x04, 0x03, 0x02, 0x01, 0x20, 0x00, 0x10, 0x00, 0x25,
+      0x00, 0x10, 0x00, 0x00, 0xC0, 0xF1, 0x00, 0x00, 0x00, 0x40, 0xA7,
+      0x09, 0x7D, 0xFF, 0x00, 0x00, 0x83, 0x00, 0x00, 0x21, 0x43, 0x05,
+      0xDE, 0xBC, 0x0A, 0x2E, 0x09, 0x80, 0xA0, 0x86, 0x01};
+
+  static const uint8_t ascii9[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+
+  uint16_t crc;
+
+  crc = crc16_ibm3740(NULL, 0);
+  uart_send_message("crc empty: ");
+  uart_send_value("got=0x", crc);
+  uart_send_message(crc == 0xFFFFu ? " PASS\r\n" : " FAIL\r\n");
+
+  crc = crc16_ibm3740((const uint8_t *)"1", 1);
+  uart_send_message("crc 0x31: ");
+  uart_send_value("got=0x", crc);
+  uart_send_message(crc == 0xC782u ? " PASS\r\n" : " FAIL\r\n");
+
+  crc = crc16_ibm3740((const uint8_t *)"12", 2);
+  uart_send_message("crc 0x31 0x32: ");
+  uart_send_value("got=0x", crc);
+  uart_send_message(crc == 0x3DBAu ? " PASS\r\n" : " FAIL\r\n");
+
+  crc = crc16_ibm3740(ascii9, 9);
+  uart_send_message("crc ASCII 123456789: ");
+  uart_send_value("got=0x", crc);
+  uart_send_message(crc == 0x29B1u ? " PASS\r\n" : " FAIL\r\n");
+
+  uint16_t crc_ascii = crc;
+
+  crc = crc16_ibm3740(sample42, 42);
+  uart_send_message("crc SAMPLE42: ");
+  uart_send_value("got=0x", crc);
+  uart_send_message(crc == 0x193Eu ? " PASS\r\n" : " FAIL\r\n");
+
+  uint8_t flipped[9];
+  for (size_t i = 0u; i < 9u; i++) {
+    flipped[i] = ascii9[i];
+  }
+  flipped[0] ^= 0x01u;
+
+  uint16_t crc_flipped = crc16_ibm3740(flipped, 9);
+  uart_send_message("crc one-bit flip: ");
+  uart_send_value("orig=0x", crc_ascii);
+  uart_send_value(" flip=0x", crc_flipped);
+  uart_send_message(crc_ascii != crc_flipped ? " PASS\r\n" : " FAIL\r\n");
+}
+
 void selftest_run(void) {
+  crc16_selftest();
   mpu_temp_selftest();
   bmp_temp_selftest();
   bmp_press_selftest();
