@@ -408,12 +408,16 @@ For each nonempty, bounded candidate:
 
 Four bytes is only the structural minimum needed to continue validation. It is not the length of a valid known frame type.
 
-Mandatory field constraints include:
+For protocol version 1, the following additional field constraints are mandatory and exhaustive after successful structural, version, CRC, type and length validation:
 
-- Known sensor status codes.
-- `mpu_ready` and `bmp_ready` restricted to 0 or 1.
-- BMP raw fields restricted to 20 bits.
-- Zero-filled measurement fields for any known non-`VALID` sensor status.
+- SAMPLE: both sensor status codes must be known.
+- SAMPLE: both BMP raw fields must fit within 20 bits.
+- SAMPLE: all measurement fields belonging to a sensor with a non-`VALID` status must be zero.
+- DIAG: both readiness flags must be either 0 or 1.
+- DIAG: `uptime_s` must not exceed 4,294,967.
+- CALIB: no additional field constraints beyond the specified numeric representations.
+
+Physical plausibility checks are not part of receiver validation. Measurement validity is determined by the firmware and communicated through sensor status fields. Further measurement validity rules belong to D-013.
 
 No measurement from a rejected or skipped candidate is used.
 
@@ -434,6 +438,8 @@ An incompatible change to any existing frame type increments the global version 
 A receiver supporting only version 1 skips version 2 frames, including frames whose individual layouts happen to remain unchanged.
 
 Adding a new frame type is compatible without a version increment when the existing protocol rules and existing frame types remain unchanged.
+
+A receiver implementing the version 1 bounds discards an encoded segment longer than 47 bytes as oversized, regardless of its type. It resumes collection after the next zero delimiter. A future longer frame therefore cannot necessarily be classified as an unknown type by an existing receiver. The existing version 1 size bounds remain unchanged.
 
 Changes requiring a new global version include:
 
