@@ -329,6 +329,8 @@ Complete wire length: **48 bytes**.
 
 All interval counters have the wire representation range `0 to 65535`.
 
+All twelve interval outcome counters retain their `uint16` wire representation. The application maintains the internal counters as `uint32`.
+
 Both `mpu_comp_error` and `bmp_comp_error` are present.
 
 ### 6.2. One attempt, one final outcome
@@ -362,7 +364,9 @@ Initialization and reinitialization operations are not periodic measurement atte
 
 UART transmission success or failure does not change the sensor outcome.
 
-The sum of a sensor's interval counters equals the number of its attempted periodic measurements. It can be smaller than the number of SAMPLE collection rounds because `NOT_READY` rounds do not attempt a read.
+The sum of a sensor's internal interval counters equals the number of its attempted periodic measurements. It can be smaller than the number of SAMPLE collection rounds because `NOT_READY` rounds do not attempt a read.
+
+The sum of the transmitted counters may be smaller than the number of attempted periodic measurements if saturation occurs (section 6.3).
 
 ### 6.3. Snapshot and reset semantics
 
@@ -370,9 +374,17 @@ The interval counters cover the period since their initialization or the previou
 
 The application snapshots and resets them when forming DIAG, independently of transmission success.
 
+When forming a DIAG snapshot, each interval counter is independently converted to its wire representation by taking the minimum of its current value and 65535.
+
+A received value of 65535 represents 65535 or more outcomes. The receiver cannot distinguish exact equality from saturation.
+
+The application resets the original interval counters after taking the snapshot, independently of subsequent encoding or transmission success. Excess counts are not carried into the following interval.
+
 If a DIAG frame is lost, its interval is not accumulated into the next DIAG.
 
 `recover` and `bus_clear` are cumulative counters since boot. They are not reset after each DIAG.
+
+The cumulative `recover` and `bus_clear` counters retain their existing `uint32` representation and semantics.
 
 `mpu_ready` and `bmp_ready` describe application readiness at the snapshot time. They do not encode the result of the latest read. A ready sensor may still have a failed read attempt.
 
@@ -728,11 +740,13 @@ The following matters remain separate from the agreed wire layouts and must not 
 
 ### DIAG counter representability
 
-Interval counters have a 16-bit wire representation. The implementation policy for an interval count exceeding 65535 has not been selected.
+Interval counters have a 16-bit wire representation. The author decided on 30 Nov 2026 that an interval count exceeding 65535 saturates at 65535 when a DIAG snapshot is formed, and this matter is no longer open. Section 6.3 gives the rule.
 
-This specification does not imply saturation, modulo truncation, an additional overflow flag, or a different field width.
+Modulo truncation was rejected because a large count could be misrepresented as a small count. No overflow flag, additional field or wider counter is introduced.
 
 The SAMPLE rule that an unrepresentable measurement gives `INVALID_DATA` does not apply to DIAG counters.
+
+The protocol version remains `0x01`. All frame layouts and receiver bounds remain unchanged.
 
 ### Measurement validity and recovery details
 
