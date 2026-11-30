@@ -2,7 +2,7 @@
 
 What the board sends to the host over the UART from M6 on. This file is the detailed protocol specification that [D-012](DECISIONS.md) refers to. D-012 holds the framing decision and its reasoning: COBS with a zero delimiter, the common header, the CRC, the byte order, and the receiver, compatibility and text rules. This file adds the byte layouts of the three frame types, the sensor status codes, the rules for the sequence number, the timestamps and the counters, the sender's rules after a failed transmission, the order of the receiver's checks, the size bounds and two reference frames, a SAMPLE and a CALIB.
 
-State on 28 Nov 2026: the specification of protocol version 1 and its reference SAMPLE are complete. D-012 and the general rules date from 27 Nov 2026. The detailed tables and the reference frame were agreed during the M6 work and written into this file on 28 Nov 2026, after D-012 was committed. The rules for a failed transmission in sections 2.1 and 7.3 were decided later the same day and added together with the reference CALIB of section 7.4. Documenting the format does not mean that the implementation or the acceptance of M6 is complete: the committed firmware still sends the M5 text, and the build that sent the captured frame of section 7.4 is not committed. Section 13 lists what this specification does not decide.
+State on 30 Nov 2026: the specification of protocol version 1 and its reference SAMPLE are complete. D-012 and the general rules date from 27 Nov 2026. The detailed tables and the reference frame were agreed during the M6 work and written into this file on 28 Nov 2026, after D-012 was committed. The rules for a failed transmission in sections 2.1 and 7.3 were decided later the same day and added together with the reference CALIB of section 7.4. On 30 Nov 2026 D-013 decided the conditions under which the firmware assigns the existing sensor statuses, and sections 4.2, 4.4, 4.5, 5, 6.2, 7.5, 9 and 13 were amended to match; the wire format did not change. Documenting the format does not mean that the implementation or the acceptance of M6 is complete. The committed firmware sends SAMPLE and CALIB frames in NORMAL mode; the implementation of D-013 and of DIAG is still pending. Section 13 lists what this specification does not decide.
 
 ## 1. Scope and terminology
 
@@ -156,9 +156,19 @@ The MPU scale settings associated with version 1 are:
 - Accelerometer: ±2 g, 16384 counts/g.
 - Gyroscope: ±250 °/s, 131 counts/(°/s).
 
+D-013 keeps these scales and selects the MPU filter setting DLPF_CFG=6 with SMPLRT_DIV=0. By the MPU-6000/MPU-6050 Register Map rev. 4.2, sections 4.2 and 4.3, this gives:
+
+- Accelerometer: bandwidth 5 Hz, filter delay 19.0 ms.
+- Gyroscope: bandwidth 5 Hz, filter delay 18.6 ms.
+- Nominal sensor sample rate: 1 kHz.
+
 The raw MPU temperature is not transmitted. `mpu_temp_centi` contains the converted temperature.
 
 For both BMP raw fields, the upper four bits of the third transmitted byte must be zero. Values exceeding `0xFFFFF` are outside the defined field range.
+
+The BMP raw fields contain the sensor's output-register values before software compensation. With the internal IIR filter of the BMP280 enabled, as D-011 configures it, they may already include internal filtering and are not necessarily unfiltered ADC results.
+
+The BMP280 converts on its own cycle in normal mode, and the application polls it without synchronizing to that cycle. This asynchronous polling does not guarantee a newly completed conversion for every SAMPLE. The calculated maximum conversion cycle under the applicable datasheet conditions is 121.325 ms (D-013); this is not an end-to-end age guarantee.
 
 `press_q24_8` is an unsigned integer. Pressure in pascals is:
 
@@ -170,7 +180,7 @@ The integer-pascal representation is derivable as:
 
 It is not transmitted separately.
 
-MPU measurement fields are usable only when `mpu_status == VALID`. BMP measurement fields are usable only when `bmp_status == VALID`.
+MPU measurement fields are usable only when `mpu_status == VALID`. BMP measurement fields are usable only when `bmp_status == VALID`. Section 5 gives the meaning of `VALID` under D-013.
 
 ### 4.3. Sequence number
 
@@ -204,9 +214,13 @@ For MPU, the corresponding call is `mpu6050_read_sample()`.
 
 For BMP, it is `bmp280_read_raw()`. The BMP timestamp is taken after that call and before subsequent compensation. A later compensation failure does not change the timestamp.
 
+Under D-013 the read-completion timestamp includes the measurement-read transaction and all configuration-validation transactions performed by the corresponding sensor-read function. It is taken after that function returns, regardless of success or failure. The BMP timestamp remains before software compensation. For `NOT_READY`, the timestamp remains the time of the decision to skip the read.
+
 The timestamps use the board's unsigned 32-bit millisecond clock. They wrap after approximately 49.7 days and restart after a board reset.
 
 These are software read-completion or skip-decision times. They are not the times at which the sensors physically performed their measurements.
+
+No filter-delay subtraction or estimate of the physical conversion time is applied.
 
 Two timestamp fields are retained because the sensors are read sequentially.
 
@@ -229,6 +243,10 @@ If a measurement value cannot be represented in its selected wire field, the app
 
 This representability rule applies to SAMPLE measurements. It does not define overflow handling for DIAG counters.
 
+A mismatch between the sensor's expected and observed configuration results in `INVALID_DATA` for that sensor (D-013).
+
+The sensor driver's output is not published on a failed read or configuration validation.
+
 ## 5. Sensor status codes
 
 These are explicit protocol codes. They must not be obtained by blindly casting the firmware's internal `status_t`, whose numeric values need not match.
@@ -244,7 +262,34 @@ These are explicit protocol codes. They must not be obtained by blindly casting 
 | `0x06` | `BUS_ERROR` | Bus error | No | All zero |
 | `0x07` | `OTHER_ERROR` | Other read failure | No | All zero |
 
-`INVALID_DATA` includes compensation failures and measurement values that cannot be represented in the selected wire fields.
+`INVALID_DATA` includes compensation failures, measurement values that cannot be represented in the selected wire fields, and a sensor configuration that does not match the expected settings (D-013).
+
+D-013 distinguishes transport failures, configuration-validation failures and compensation failures:
+
+| Measurement outcome | Protocol status | Readiness effect |
+|---|---|---|
+| Successful read, validation and conversion | `VALID` | Retained |
+| Read skipped because sensor is not ready | `NOT_READY` | Unchanged |
+| Required I2C transaction fails | Corresponding existing I2C error code | Cleared |
+| Sensor configuration mismatch | `INVALID_DATA` | Cleared |
+| Compensation or conversion fails | `INVALID_DATA` | Retained |
+| Measurement cannot fit its wire fields | `INVALID_DATA` | Retained |
+
+Readiness is the application readiness that DIAG reports, section 6.3. While a sensor is not ready, its read is skipped and SAMPLE reports `NOT_READY` for it; D-013 holds the reinitialization policy.
+
+The firmware's `DRIVER_INVALID_DATA` maps explicitly to protocol `INVALID_DATA` (`0x02`). The internal driver status value is not transmitted directly.
+
+Under D-013, `VALID` means that:
+
+- The sensor was ready for the attempted measurement.
+- All required measurement and configuration reads succeeded.
+- The checked configuration matched the expected settings.
+- Required conversion or compensation succeeded.
+- The resulting measurement fits the existing protocol fields.
+
+`VALID` does not guarantee absolute physical accuracy, removal of bias, complete elimination of aliasing, a distinct physical conversion for every application poll, or an exact physical measurement time.
+
+D-013 does not alter the protocol status numbers and introduces no new wire status.
 
 For a supported protocol version, an unknown sensor status makes the **entire SAMPLE invalid**. The receiver rejects that SAMPLE, including the other sensor's measurement.
 
@@ -306,6 +351,14 @@ The historical names `mpu_comp_error` and `bmp_comp_error` are retained with an 
 `*_ok` is incremented only after all required measurement checks succeed.
 
 A successful I2C read followed by failed compensation contributes to `*_comp_error`, not to both `*_ok` and `*_comp_error`.
+
+A configuration-validation failure contributes one `INVALID_DATA` outcome to the corresponding `*_comp_error` counter (D-013).
+
+Failure of a required I2C validation transaction contributes one corresponding transport-error outcome, not an additional `INVALID_DATA` outcome.
+
+A measurement read and its configuration checks are one periodic measurement attempt, not multiple diagnostic attempts.
+
+Initialization and reinitialization operations are not periodic measurement attempts. Their outcomes do not increment the periodic measurement outcome counters. The existing cumulative I2C recovery and bus-clear counters, `recover` and `bus_clear`, retain their meanings.
 
 UART transmission success or failure does not change the sensor outcome.
 
@@ -451,6 +504,18 @@ The final `00` is the external frame delimiter.
 
 The reference was calculated independently by ChatGPT and subsequently matched byte for byte by a CALIB frame captured from the physical board.
 
+### 7.5. Calibration lifecycle on loss of readiness
+
+A pending CALIB belongs to a particular successful BMP280 initialization. If that initialization's readiness is lost before transmission is attempted, the pending CALIB is cancelled.
+
+A new successful initialization establishes a new pending CALIB with freshly read coefficients.
+
+Cancelling CALIB does not affect UART boundary-recovery state.
+
+A not-ready BMP must not prevent transmission of SAMPLE frames merely because a CALIB from an earlier initialization was pending.
+
+The transmission-attempt and retransmission rules of section 7.3 are unchanged. The decision is D-013.
+
 ## 8. Receiver processing order
 
 The receiver uses the following order.
@@ -526,6 +591,8 @@ Changes requiring a new global version include:
 - Changing existing sensor status codes or their meanings.
 
 Types do not have independently advancing version numbers.
+
+D-013 specifies the firmware-side conditions for assigning the existing statuses. It introduces no new status encoding, field, unit, scale or wire layout. The protocol version remains `0x01`.
 
 ## 10. Text and binary output modes
 
@@ -669,9 +736,7 @@ The SAMPLE rule that an unrepresentable measurement gives `INVALID_DATA` does no
 
 ### Measurement validity and recovery details
 
-The detailed physical validity checks, freshness policy, filter settings, detection of sensor reset, and readiness/reinitialization policy belong to the subsequent M6 work and D-013.
-
-Do not add numerical thresholds or retry intervals to this specification without a separate author decision.
+The author decided these matters on 30 Nov 2026 in D-013, and they are no longer open: the MPU filter setting, the freshness policy of the BMP280, the configuration check in every measurement read, which also detects a sensor reset that changed the checked configuration, the rule that no physical plausibility threshold rejects a measurement on its own, readiness and reinitialization, and the lifecycle of a pending CALIB. Sections 4.2, 4.4, 4.5, 5, 6.2 and 7.5 state what they mean for the protocol. The retry interval, the initialization delays and the expected register values are in D-013.
 
 ### Transmission failure handling
 

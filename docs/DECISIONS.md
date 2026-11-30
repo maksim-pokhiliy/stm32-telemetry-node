@@ -97,7 +97,7 @@ Decision log for choices that are expensive to reverse: telemetry frame format, 
 ### D-008: Drivers return one status type and bound every wait
 
 - Date: 2026-11-16
-- Status: accepted; the list of status values and the note that a timeout also covers bus errors are superseded by D-009, the rule stands
+- Status: accepted; the list of status values and the note that a timeout also covers bus errors are superseded by D-009, the rule stands; D-013 adds `DRIVER_INVALID_DATA` at the end of the list
 
 **Context.** I2C in M3 is the first peripheral here whose operations can fail because of the hardware: an address nobody answers, a wire that is off, a bus that is held low. The UART module from M2 cannot report a failure at all. Whatever shape the first failing function took, the sensor drivers of M4 and M5, the stream of M6 and the phase 3 drivers would inherit it, so the shape was chosen during M3 and is written up here at the close of the milestone. Three were considered: (A) one status enumeration for the whole project, returned by every driver function, with data going out through pointer parameters; (B) a `bool` result plus a global "last error" variable; (C) one integer in the Linux kernel style, zero for success, negative for an error, positive for a byte count.
 
@@ -108,7 +108,7 @@ Decision log for choices that are expensive to reverse: telemetry frame format, 
 ### D-009: The bus driver speaks registers, each sensor gets its own driver
 
 - Date: 2026-11-23
-- Status: accepted; refined by D-011, which moves the compensation of the BMP280 into its driver; the recovery has clocked a stuck SDA free since M5, so the sentence on UM10204 3.1.16 below describes M4
+- Status: accepted; refined by D-011, which moves the compensation of the BMP280 into its driver; refined by D-013, which checks the sensor configuration on every measurement read; the recovery has clocked a stuck SDA free since M5, so the sentence on UM10204 3.1.16 below describes M4; the MPU-6050 driver has written its measurement ranges since M5, so the last sentence below describes M4 as well
 
 **Context.** M4 reads the first sensor, and the BMP280 of M5 hangs on the same bus. Both chips are a table of 8-bit registers. A write is the device address, a register address and a data byte. A read is the device address, the register address, a repeated START, the device address again and then the data bytes, with a NACK from the controller on the last one. On the STM32F4 the end of a receive is three different sequences, for one byte, for two and for more than two (RM0383 18.3.3), and a wrong one leaves the bus held. The question was where that knowledge lives and what a sensor driver calls. Three shapes were considered: (A) the bus driver exposes register operations, write one register and read N bytes starting at a register, and builds each transaction itself; (B) the bus driver exposes raw transfers, write bytes with or without a STOP and read bytes, and every sensor driver assembles its own transactions; (C) the sensor driver works on the I2C1 registers directly. Two smaller questions rode along: whether sensor drivers get a status type of their own, and whether a sensor driver returns raw counts or physical units. The choice was made in the first session of M4, before the first register function, and is written up here at the close of the milestone.
 
@@ -130,7 +130,7 @@ Decision log for choices that are expensive to reverse: telemetry frame format, 
 ### D-011: BMP280 configuration, and its compensation lives in its driver
 
 - Date: 2026-11-27
-- Status: accepted; refines D-009
+- Status: accepted; refines D-009; refined by D-013, which keeps this configuration and decides validity, freshness and reinitialization
 
 **Context.** The BMP280 hands over two 20-bit raw values that mean nothing on their own: turning them into a temperature and a pressure takes twelve calibration words stored in the chip and the formulas of its datasheet (BST-BMP280-DS001 rev 1.26, 3.11.3), and the pressure formula needs an intermediate value of the temperature formula. D-009 had said that a sensor driver returns raw counts and that scaling and calibration are not its job, which was written with the MPU-6050 in mind. The sensor also had to be configured: forced or normal mode, the oversampling of each measurement, the filter and the standby time, for which the datasheet offers ready rows (Table 15), and the arithmetic had to be picked among the 64-bit integer formula, the 32-bit one (8.2) and the floating-point one (8.1). The author made the choices on 26 Nov 2026, and they are written up here at the close of M5.
 
@@ -191,3 +191,219 @@ COBS was selected for its small, bounded overhead and straightforward boundary r
 A host that misses CALIB can use valid compensated temperature and pressure from SAMPLE, but cannot independently verify BMP280 compensation from raw values until it obtains the coefficients. Host commands and requested retransmission are outside M6.
 
 The detailed specification must still define the exact data layouts, numeric sensor-status codes, invalid-field contents, sequence and timestamp semantics, reset and wraparound rules, diagnostic reporting intervals, and maximum message sizes. These details and a complete reference frame must be documented and committed before implementation.
+
+### D-013: Measurement bandwidth, freshness, validity and sensor recovery
+
+- Date: 2026-11-30
+- Status: accepted; refines D-008, D-009 and D-011
+
+**Context.** D-012 defines how measurements are transmitted and how the receiver establishes frame integrity. A frame that passes its CRC does not necessarily contain a usable measurement. A successful I2C transaction does not establish that a sensor is correctly configured, that its output registers have been updated since the previous read, or that its values accurately describe the physical quantity.
+
+Three problems remained after M5:
+
+- The MPU-6050 was read at 10 Hz with its widest filter setting, allowing high-frequency components to alias into the observed signal.
+- The BMP280 conversion cycle and the application polling cycle are independent. Identical consecutive raw values do not establish whether a conversion was repeated or missed.
+- A sensor reset can leave the device responding to I2C while its measurement configuration and output registers are no longer suitable. A failed initialization at boot can also leave the application permanently unable to collect measurements from that sensor.
+
+The author investigated the first two problems in M6 steps 12 and 13 before selecting the final measurement policy.
+
+**Decision.**
+
+#### 1. MPU-6050 bandwidth
+
+Use DLPF_CFG=6, written as 0x06 to CONFIG. Keep SMPLRT_DIV=0, the accelerometer range of ±2 g, the gyroscope range of ±250 °/s, and the nominal application polling period of 100 ms.
+
+According to the MPU-6000/MPU-6050 Register Map rev. 4.2, sections 4.2 and 4.3, this configuration gives:
+
+- Accelerometer bandwidth: 5 Hz.
+- Gyroscope bandwidth: 5 Hz.
+- Accelerometer filter delay: 19.0 ms.
+- Gyroscope filter delay: 18.6 ms.
+- Nominal sensor sample rate: 1 kHz with SMPLRT_DIV=0.
+
+The author confirmed the configuration on the physical sensor by reading CONFIG at register 0x1A of device 0x68. The read returned `DRIVER_OK` and the value 0x06.
+
+The experimental evidence is the stationary comparison between the new DLPF0 baseline and the DLPF6 capture:
+
+| Axis | DLPF0 sample SD, counts | DLPF6 sample SD, counts |
+|---|---:|---:|
+| Accelerometer X | 54.19 | 29.67 |
+| Accelerometer Y | 51.02 | 24.33 |
+| Accelerometer Z | 73.96 | 14.18 |
+| Gyroscope X | 9.65 | 6.52 |
+| Gyroscope Y | 10.98 | 9.02 |
+| Gyroscope Z | 12.28 | 11.47 |
+
+An additional exploratory comparison of the final 900 samples in each capture showed reductions of approximately 5.0 to 5.8 times on the accelerometer axes and 5.3 to 6.4 times on the gyroscope axes. The full-capture results remain the primary measurements; the cause of the greater initial scatter in the DLPF6 capture is not established.
+
+The approximate white-noise calculation using the typical accelerometer noise density of 400 µg/√Hz predicts 106 counts at 260 Hz and 15 counts at 5 Hz, with a reduction factor of about 7.2. This is an engineering approximation, not a guaranteed upper bound.
+
+The narrower filter was selected because this telemetry application prioritizes stable measurements over capturing fast motion. The observed mean offsets remain approximately unchanged. No software bias correction or additional software filtering is introduced.
+
+The filter reduces high-frequency content but does not guarantee complete elimination of aliasing at the application's 10 Hz polling rate.
+
+The protocol timestamps are not corrected by subtracting the filter delay.
+
+#### 2. BMP280 mode and freshness
+
+Retain the configuration selected in D-011:
+
+- Normal mode.
+- Temperature oversampling ×2.
+- Pressure oversampling ×16.
+- Standby time 62.5 ms.
+- IIR coefficient 4.
+- CONFIG=0x28.
+- CTRL_MEAS=0x57.
+
+According to the BMP280 Data Sheet rev. 1.26, Tables 2, 11, 13 and 14, the conversion time for this configuration is typically 37.5 ms and at most 43.2 ms. The standby time has a maximum tolerance of ±25%.
+
+The nominal conversion cycle is:
+
+37.5 + 62.5 = 100 ms.
+
+The calculated maximum cycle under the applicable datasheet conditions is:
+
+43.2 + 62.5 × 1.25 = 121.325 ms.
+
+This corresponds to a calculated minimum conversion rate of approximately 8.24 Hz under those conditions. The exact minimum cycle duration is not established by the published figures.
+
+The measured adjacent raw-value repeats were:
+
+| Capture | Pressure | Temperature | Both |
+|---|---:|---:|---:|
+| New DLPF0 baseline | 200/999 | 691/999 | 155/999 |
+| DLPF6 stationary capture | 236/1201 | 847/1201 | 174/1201 |
+
+Identical register values do not establish that the same conversion was read twice. Different conversion results can be numerically identical because of quantization, filtering and stable physical conditions.
+
+A single observation of measuring=0 does not establish that a new conversion has completed since the previous application read. Observing a transition from measuring=1 to measuring=0 can establish completion of a conversion, but failure to observe such a transition does not establish that no conversion occurred.
+
+The author rejected forced mode for M6 because a unique new barometer conversion for every SAMPLE is not required, while host-triggered conversion would complicate the scheduler.
+
+The application continues reading the latest available register values without synchronizing its polling cycle to the sensor.
+
+The calculated 121.325 ms maximum is a conversion-cycle bound for a correctly operating, continuously configured sensor under the applicable datasheet conditions. It is not a guaranteed end-to-end measurement-age bound at the receiver.
+
+The IIR filter incorporates previous measurements. In the idealized coefficient-4 recurrence, a new input contributes one quarter of the output. A step reaches more than 95% of its final value after eleven conversion updates, approximately 1.1 s at the nominal conversion period.
+
+Raw BMP values in the protocol are register values before software compensation, not necessarily unfiltered ADC results.
+
+#### 3. Measurement validation in the sensor drivers
+
+Keep sensor-specific register knowledge inside the respective sensor drivers, following D-009.
+
+Every periodic measurement read must include verification of the relevant configuration fields.
+
+The expected MPU-6050 configuration is:
+
+| Register | Address | Configured value |
+|---|---:|---:|
+| SMPLRT_DIV | 0x19 | 0x00 |
+| CONFIG | 0x1A | 0x06 |
+| GYRO_CONFIG | 0x1B | 0x00 |
+| ACCEL_CONFIG | 0x1C | 0x00 |
+| PWR_MGMT_1 | 0x6B | 0x01 |
+| PWR_MGMT_2 | 0x6C | 0x00 |
+
+The expected BMP280 configuration is:
+
+| Register | Address | Configured value |
+|---|---:|---:|
+| CTRL_MEAS | 0xF4 | 0x57 |
+| CONFIG | 0xF5 | 0x28 |
+
+Compare meaningful configuration fields against their expected settings. Do not require reserved bits to have a particular value.
+
+The exact implementation masks are derived from the sensor register maps by the author.
+
+The sensor-read contract is:
+
+1. Read the measurement registers into a private temporary buffer.
+2. Read and validate the relevant configuration registers after the measurement read.
+3. Propagate the I2C error if a required transaction fails.
+4. Reject the measurement if the configuration does not match the expected settings.
+5. Publish the complete output structure only after all required reads and configuration checks succeed.
+
+Add `DRIVER_INVALID_DATA` to the end of `status_t`. Preserve all existing numeric status values.
+
+`DRIVER_INVALID_DATA` denotes data rejected by the required sensor-driver validation despite successful relevant bus transactions. In the present implementation, an unexpected sensor configuration is the reason for this result.
+
+A failed read or failed validation leaves the caller's measurement output structure unchanged.
+
+Checking configuration after the measurement read detects a reset preceding that read when the reset has changed the checked configuration. It does not make the separate transactions atomic, nor does it guarantee detection of every possible hardware failure or reset race.
+
+The application does not use raw temperature equality to 0x80000, repeated measurements, acceleration magnitude or arbitrary physical plausibility thresholds as standalone rejection rules.
+
+#### 4. Readiness and reinitialization
+
+Readiness is maintained independently for each sensor.
+
+Successful initialization establishes application readiness. Failed initialization leaves the corresponding sensor not ready.
+
+When a ready sensor's measurement read fails because of an I2C error or an unexpected configuration:
+
+- The current collection round records the actual final failure status.
+- Only that sensor's readiness is cleared.
+- Its measurement fields are zeroed according to the existing protocol rules.
+- A reinitialization attempt becomes due after 1000 ms.
+
+A compensation failure or unrepresentable measurement results in INVALID_DATA for that round without clearing readiness.
+
+While a sensor is not ready, its periodic measurement read is skipped and the SAMPLE reports NOT_READY for it. The other sensor continues to be collected independently.
+
+Initialization failures are not permanent. Retry initialization after 1000 ms, measured from completion of the unsuccessful operation. Retry indefinitely, with every individual attempt bounded.
+
+Use independent retry timing for each sensor and the existing wrap-safe SysTick API. Initial I2C setup failure must not permanently prevent subsequent recovery attempts.
+
+The 1000 ms retry interval is an application policy, not a sensor datasheet requirement.
+
+Retain the existing MPU-6050 initialization delay. After successfully writing CTRL_MEAS during BMP280 initialization, allow at least 45 ms before declaring the initialization successful and the sensor ready for periodic measurements. This is a selected engineering margin over the specified maximum conversion time of 43.2 ms.
+
+The initialization delay does not replace the configuration checks performed during measurement reads.
+
+The scheduler remains cooperative. Bounded initialization and recovery operations may extend the intervals between performed collection rounds. No hard real-time sampling guarantee or synthetic catch-up sequence numbers are introduced.
+
+#### 5. CALIB lifecycle
+
+A successful BMP280 initialization, including a successful reinitialization, reads the calibration again.
+
+In NORMAL mode, that initialization establishes a pending CALIB transmission under the existing rules of TELEMETRY.md sections 7.2 and 7.3.
+
+If BMP readiness is lost before a pending CALIB transmission has been attempted, cancel that pending CALIB. Do not use the previous initialization's calibration to produce VALID BMP measurements while the sensor is not ready.
+
+Maintain the invariant that a not-ready BMP must not have a pending CALIB.
+
+A subsequent successful initialization establishes a new pending CALIB using the newly read coefficients.
+
+Cancellation of a pending CALIB does not clear `need_boundary`. UART boundary recovery and sensor readiness are independent states.
+
+The existing transmission policy is unchanged: a failed preliminary delimiter leaves CALIB pending, while a CALIB transmission that has actually been attempted is not automatically repeated.
+
+Collection, sequence advancement and sensor accounting remain independent of transmission eligibility.
+
+#### 6. Meaning of VALID
+
+VALID means that:
+
+- The sensor was ready for the attempted measurement.
+- All required measurement and configuration reads succeeded.
+- The checked configuration matched the expected settings.
+- Required conversion or compensation succeeded.
+- The resulting measurement fits the existing protocol fields.
+
+VALID does not guarantee absolute physical accuracy, removal of bias, complete elimination of aliasing, a distinct physical conversion for every application poll, or an exact physical measurement time.
+
+Preserve the existing protocol codes, zero-filling rules, sequence semantics, frame layouts, CRC and global protocol version.
+
+**Consequences.** The application can distinguish unavailable sensors, transport failures and measurements rejected because the sensor configuration is unsuitable. A sensor that resets or becomes unavailable can recover without resetting the STM32 or permanently stopping telemetry.
+
+The configuration checks add I2C traffic. With two contiguous MPU register reads of four and two bytes and one contiguous BMP register read of two bytes, the additional nominal bus cost is 153 SCL periods, approximately 1.53 ms at 100 kHz, excluding software overhead and clock stretching.
+
+The narrowed MPU bandwidth reduces observed measurement scatter at the cost of attenuating fast motion and adding filter delay. The BMP280 continues to provide asynchronous, internally filtered measurements.
+
+The timestamps still refer to completion of the corresponding driver call or to the decision to skip a read. The additional configuration checks are now included in the read-completion timing.
+
+Reinitialization may temporarily increase sampling intervals. The existing diagnostics and SAMPLE statuses report outcomes, not an exact conversion age.
+
+D-013 defines the accepted policy. Implementation and hardware verification of measurement rejection and automatic sensor recovery remain unfinished.
