@@ -7,6 +7,9 @@
 #define TELEMETRY_SAMPLE_LEN 44u
 #define TELEMETRY_CALIB_LEN 28u
 #define TELEMETRY_CALIB_WIRE_LEN 30u
+#define TELEMETRY_DIAG_LEN 46u
+#define TELEMETRY_DIAG_WIRE_LEN 48u
+#define TELEMETRY_UPTIME_S_MAX 4294967u
 
 #define TELEMETRY_STATUS_VALID 0x00u
 #define TELEMETRY_STATUS_NOT_READY 0x01u
@@ -51,6 +54,27 @@ typedef struct {
   int16_t dig_P9;
 } telemetry_calib_t;
 
+typedef struct {
+  uint32_t uptime_s;
+  uint32_t recover;
+  uint32_t bus_clear;
+  uint8_t mpu_ready;
+  uint16_t mpu_ok;
+  uint16_t mpu_nack;
+  uint16_t mpu_timeout;
+  uint16_t mpu_bus;
+  uint16_t mpu_other;
+  uint16_t mpu_comp_error;
+  uint8_t bmp_ready;
+  uint16_t bmp_ok;
+  uint16_t bmp_nack;
+  uint16_t bmp_timeout;
+  uint16_t bmp_bus;
+  uint16_t bmp_other;
+  uint16_t bmp_comp_error;
+  uint32_t last_sample_seq;
+} telemetry_diag_t;
+
 /*
  * Encodes one SAMPLE frame into out.
  * On success returns 44 (decoded bytes including CRC, without COBS and without
@@ -94,5 +118,23 @@ size_t telemetry_encode_sample_wire(const telemetry_sample_t *sample,
  */
 size_t telemetry_encode_calib_wire(const telemetry_calib_t *calib, uint8_t *out,
                                    size_t capacity);
+
+/*
+ * Encodes one DIAG frame into out.
+ * On success returns 46 (decoded bytes including CRC). On failure returns 0
+ * and leaves out unchanged. diag and out must not overlap.
+ * Interval counters are already saturated. Cumulative counters are written
+ * as uint32. Readiness must be 0 or 1. uptime_s must be <= 4294967.
+ */
+size_t telemetry_encode_diag(const telemetry_diag_t *diag, uint8_t *out,
+                             size_t capacity);
+
+/*
+ * Encodes a DIAG and then COBS-frames it, appending the trailing 00.
+ * On success returns the full wire length (48). On failure returns 0 and
+ * leaves out unchanged.
+ */
+size_t telemetry_encode_diag_wire(const telemetry_diag_t *diag, uint8_t *out,
+                                  size_t capacity);
 
 #endif

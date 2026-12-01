@@ -14,6 +14,7 @@
 
 #define LED_TOGGLE_DELAY_MS 500u
 #define UART_REPORT_DELAY_MS 1000u
+#define DIAG_PERIOD_MS 1000u
 
 #define MPU_SAMPLE_PERIOD_MS 100u
 #define BMP_SAMPLE_PERIOD_MS 100u
@@ -38,6 +39,7 @@ static bool bmp_is_ready;
 static uint32_t mpu_fail_ms;
 static uint32_t bmp_fail_ms;
 static uint32_t next_seq;
+static bool sample_formed;
 static bool need_boundary = true;
 static bool calib_pending;
 static bool normal_mode;
@@ -60,6 +62,8 @@ static uint8_t status_to_telemetry(status_t status);
 static status_t send_frame_with_boundary(const uint8_t *frame, size_t len);
 static void try_send_calib(void);
 static void collect_and_send_sample(void);
+static uint16_t diag_saturate(uint32_t value);
+static void try_send_diag(void);
 
 static void mpu_print_sample(const mpu6050_sample_t *sample) {
   const int16_t values[MPU_SAMPLE_VALUE_COUNT] = {
@@ -440,12 +444,59 @@ static void collect_and_send_sample(void) {
     }
   }
 
+  sample_formed = true;
+
   if (calib_pending) {
     return;
   }
 
   uint8_t wire[64];
   size_t len = telemetry_encode_sample_wire(&sample, wire, sizeof wire);
+  if (len == 0u) {
+    return;
+  }
+
+  (void)send_frame_with_boundary(wire, len);
+}
+
+static uint16_t diag_saturate(uint32_t value) {
+  if (value > 65535u) {
+    return 65535u;
+  }
+
+  return (uint16_t)value;
+}
+
+static void try_send_diag(void) {
+  if (!sample_formed) {
+    return;
+  }
+
+  telemetry_diag_t diag;
+  diag.uptime_s = systick_get_ms() / 1000u;
+  diag.recover = i2c_get_recover_count();
+  diag.bus_clear = i2c_get_bus_clear_count();
+  diag.mpu_ready = mpu_is_ready ? 1u : 0u;
+  diag.mpu_ok = diag_saturate(mpu_stats.ok);
+  diag.mpu_nack = diag_saturate(mpu_stats.nack);
+  diag.mpu_timeout = diag_saturate(mpu_stats.timeout);
+  diag.mpu_bus = diag_saturate(mpu_stats.bus);
+  diag.mpu_other = diag_saturate(mpu_stats.other);
+  diag.mpu_comp_error = diag_saturate(mpu_stats.comp_error);
+  diag.bmp_ready = bmp_is_ready ? 1u : 0u;
+  diag.bmp_ok = diag_saturate(bmp_stats.ok);
+  diag.bmp_nack = diag_saturate(bmp_stats.nack);
+  diag.bmp_timeout = diag_saturate(bmp_stats.timeout);
+  diag.bmp_bus = diag_saturate(bmp_stats.bus);
+  diag.bmp_other = diag_saturate(bmp_stats.other);
+  diag.bmp_comp_error = diag_saturate(bmp_stats.comp_error);
+  diag.last_sample_seq = next_seq - 1u;
+
+  sensor_stats_reset(&mpu_stats);
+  sensor_stats_reset(&bmp_stats);
+
+  uint8_t wire[64];
+  size_t len = telemetry_encode_diag_wire(&diag, wire, sizeof wire);
   if (len == 0u) {
     return;
   }
@@ -561,6 +612,7 @@ int main(void) {
   uint32_t last_sample_ms = systick_get_ms();
   uint32_t last_bmp_sample_ms = systick_get_ms();
   uint32_t last_uptime_report_ms = systick_get_ms();
+  uint32_t last_diag_ms = systick_get_ms();
 
   while (1) {
     uint32_t now_ms = systick_get_ms();
@@ -586,6 +638,13 @@ int main(void) {
           try_send_calib();
         }
         collect_and_send_sample();
+      }
+
+      now_ms = systick_get_ms();
+
+      if (systick_elapsed_ms(now_ms, last_diag_ms) >= DIAG_PERIOD_MS) {
+        last_diag_ms = now_ms;
+        try_send_diag();
       }
     } else {
       if (mpu_is_ready && (systick_elapsed_ms(now_ms, last_sample_ms) >=

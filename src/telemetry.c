@@ -231,3 +231,66 @@ size_t telemetry_encode_calib_wire(const telemetry_calib_t *calib, uint8_t *out,
   out[encoded_len] = 0x00u;
   return encoded_len + 1u;
 }
+
+size_t telemetry_encode_diag(const telemetry_diag_t *diag, uint8_t *out,
+                             size_t capacity) {
+  if (diag == NULL || out == NULL || capacity < TELEMETRY_DIAG_LEN) {
+    return 0u;
+  }
+
+  if (diag->mpu_ready > 1u || diag->bmp_ready > 1u) {
+    return 0u;
+  }
+
+  if (diag->uptime_s > TELEMETRY_UPTIME_S_MAX) {
+    return 0u;
+  }
+
+  out[0] = 0x02u;
+  out[1] = 0x01u;
+  write_u32_le(&out[2], diag->uptime_s);
+  write_u32_le(&out[6], diag->recover);
+  write_u32_le(&out[10], diag->bus_clear);
+  out[14] = diag->mpu_ready;
+  write_u16_le(&out[15], diag->mpu_ok);
+  write_u16_le(&out[17], diag->mpu_nack);
+  write_u16_le(&out[19], diag->mpu_timeout);
+  write_u16_le(&out[21], diag->mpu_bus);
+  write_u16_le(&out[23], diag->mpu_other);
+  write_u16_le(&out[25], diag->mpu_comp_error);
+  out[27] = diag->bmp_ready;
+  write_u16_le(&out[28], diag->bmp_ok);
+  write_u16_le(&out[30], diag->bmp_nack);
+  write_u16_le(&out[32], diag->bmp_timeout);
+  write_u16_le(&out[34], diag->bmp_bus);
+  write_u16_le(&out[36], diag->bmp_other);
+  write_u16_le(&out[38], diag->bmp_comp_error);
+  write_u32_le(&out[40], diag->last_sample_seq);
+
+  uint16_t crc = crc16_ibm3740(out, 44u);
+  write_u16_le(&out[44], crc);
+
+  return TELEMETRY_DIAG_LEN;
+}
+
+size_t telemetry_encode_diag_wire(const telemetry_diag_t *diag, uint8_t *out,
+                                  size_t capacity) {
+  if (out == NULL || capacity < TELEMETRY_DIAG_WIRE_LEN) {
+    return 0u;
+  }
+
+  uint8_t decoded[TELEMETRY_DIAG_LEN];
+  size_t decoded_len = telemetry_encode_diag(diag, decoded, sizeof decoded);
+  if (decoded_len != TELEMETRY_DIAG_LEN) {
+    return 0u;
+  }
+
+  size_t encoded_len =
+      telemetry_cobs_encode(decoded, decoded_len, out, capacity - 1u);
+  if (encoded_len == 0u) {
+    return 0u;
+  }
+
+  out[encoded_len] = 0x00u;
+  return encoded_len + 1u;
+}

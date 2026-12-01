@@ -43,6 +43,7 @@ static void crc16_selftest(void);
 static void telemetry_sample_selftest(void);
 static void telemetry_cobs_selftest(void);
 static void telemetry_calib_selftest(void);
+static void telemetry_diag_selftest(void);
 static void i2c_test_verdict(const char *label, bool is_passed);
 static uint32_t i2c_scan(void);
 static void i2c_selftest(void);
@@ -1455,11 +1456,202 @@ static void telemetry_calib_selftest(void) {
   uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
 }
 
+static void telemetry_diag_selftest(void) {
+  static const telemetry_diag_t etalon = {
+      .uptime_s = 12u,
+      .recover = 3u,
+      .bus_clear = 1u,
+      .mpu_ready = 1u,
+      .mpu_ok = 10u,
+      .mpu_nack = 0u,
+      .mpu_timeout = 1u,
+      .mpu_bus = 0u,
+      .mpu_other = 0u,
+      .mpu_comp_error = 0u,
+      .bmp_ready = 1u,
+      .bmp_ok = 9u,
+      .bmp_nack = 0u,
+      .bmp_timeout = 0u,
+      .bmp_bus = 1u,
+      .bmp_other = 0u,
+      .bmp_comp_error = 2u,
+      .last_sample_seq = 42u,
+  };
+
+  static const uint8_t decoded46[46] = {
+      0x02, 0x01, 0x0C, 0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00,
+      0x00, 0x00, 0x01, 0x0A, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x01, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+      0x00, 0x00, 0x02, 0x00, 0x2A, 0x00, 0x00, 0x00, 0xC0, 0xFB};
+
+  static const uint8_t wire48[48] = {
+      0x04, 0x02, 0x01, 0x0C, 0x01, 0x01, 0x02, 0x03, 0x01, 0x01, 0x02, 0x01,
+      0x01, 0x01, 0x03, 0x01, 0x0A, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01, 0x01,
+      0x01, 0x01, 0x01, 0x03, 0x01, 0x09, 0x01, 0x01, 0x01, 0x01, 0x02, 0x01,
+      0x01, 0x01, 0x02, 0x02, 0x02, 0x2A, 0x01, 0x01, 0x03, 0xC0, 0xFB, 0x00};
+
+  uint8_t buf[64];
+  bool is_passed;
+  size_t len;
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_diag(&etalon, buf, 64u);
+  is_passed = (len == 46u);
+  for (uint32_t i = 0u; i < 46u; i++) {
+    if (buf[i] != decoded46[i]) {
+      is_passed = false;
+    }
+  }
+  for (uint32_t i = 46u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry control DIAG: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_diag_wire(&etalon, buf, 64u);
+  is_passed = (len == 48u);
+  for (uint32_t i = 0u; i < 48u; i++) {
+    if (buf[i] != wire48[i]) {
+      is_passed = false;
+    }
+  }
+  for (uint32_t i = 48u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry DIAG wire: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_diag(&etalon, buf, 45u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry DIAG capacity 45: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_diag_wire(&etalon, buf, 47u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry DIAG wire capacity 47: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_diag(NULL, buf, 64u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry DIAG NULL: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  telemetry_diag_t bad = etalon;
+  bad.mpu_ready = 2u;
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_diag(&bad, buf, 64u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry DIAG readiness 2: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  telemetry_diag_t up = etalon;
+  up.uptime_s = 4294967u;
+  len = telemetry_encode_diag(&up, buf, 64u);
+  uart_send_message("telemetry DIAG uptime 4294967: ");
+  uart_send_message(len == 46u ? "PASS\r\n" : "FAIL\r\n");
+
+  up.uptime_s = 4294968u;
+  for (uint32_t i = 0u; i < 64u; i++) {
+    buf[i] = 0xA5u;
+  }
+  len = telemetry_encode_diag(&up, buf, 64u);
+  is_passed = (len == 0u);
+  for (uint32_t i = 0u; i < 64u; i++) {
+    if (buf[i] != 0xA5u) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry DIAG uptime 4294968: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  telemetry_diag_t sat = etalon;
+  sat.mpu_ok = 65535u;
+  sat.mpu_nack = 65535u;
+  sat.mpu_timeout = 65535u;
+  sat.mpu_bus = 65535u;
+  sat.mpu_other = 65535u;
+  sat.mpu_comp_error = 65535u;
+  sat.bmp_ok = 65535u;
+  sat.bmp_nack = 65535u;
+  sat.bmp_timeout = 65535u;
+  sat.bmp_bus = 65535u;
+  sat.bmp_other = 65535u;
+  sat.bmp_comp_error = 65535u;
+  len = telemetry_encode_diag(&sat, buf, 64u);
+  is_passed = (len == 46u);
+  for (uint32_t i = 15u; i < 27u; i++) {
+    if (buf[i] != 0xFFu) {
+      is_passed = false;
+    }
+  }
+  for (uint32_t i = 28u; i < 40u; i++) {
+    if (buf[i] != 0xFFu) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry DIAG intervals 65535: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+
+  telemetry_diag_t cum = etalon;
+  cum.recover = 0xFFFFFFFFu;
+  cum.bus_clear = 0xFFFFFFFFu;
+  len = telemetry_encode_diag(&cum, buf, 64u);
+  is_passed = (len == 46u);
+  for (uint32_t i = 6u; i < 14u; i++) {
+    if (buf[i] != 0xFFu) {
+      is_passed = false;
+    }
+  }
+  uart_send_message("telemetry DIAG cumulative UINT32_MAX: ");
+  uart_send_message(is_passed ? "PASS\r\n" : "FAIL\r\n");
+}
+
 void selftest_run(void) {
   crc16_selftest();
   telemetry_sample_selftest();
   telemetry_cobs_selftest();
   telemetry_calib_selftest();
+  telemetry_diag_selftest();
   mpu_temp_selftest();
   bmp_temp_selftest();
   bmp_press_selftest();
