@@ -119,7 +119,7 @@ Decision log for choices that are expensive to reverse: telemetry frame format, 
 ### D-010: Module boundaries, two boot modes in one image, one time API
 
 - Date: 2026-11-27
-- Status: accepted; the reason for the button over a build parameter is given in the context of D-012
+- Status: accepted; the reason for the button over a build parameter is given in the context of D-012; since 4edcdc5 of M6 `systick_delay_ms` returns at once for `UINT32_MAX` as it does for zero, so no argument makes it wait forever, and `src/systick.h` states the delay contract and declares `SysTick_Handler`, which `src/startup.c` takes from it, so the sentences below on `UINT32_MAX` and on where the handler is declared describe M5
 
 **Context.** By the end of M4 `src/startup.c` was 1189 lines: the reset handler and the vector table, the SysTick handler and its set-up, the temperature conversion, the bus scan, the 712-line bus self-test, the stream, the report and `main`, plus four experiments nothing called. The self-test ran on every boot after the sensor driver had configured the MPU-6050, took about 0.8 s and wrote the sensor's power register 204 times. The tick was a global that any module could write, and two modules each had their own delay loop. M5 adds a second sensor, so the file was split first, on 24 and 25 Nov 2026, and the choices are written up here at the close of the milestone. For the bench tests two shapes were on the table: (A) a build parameter, so that the default image carries no tests, which the reviewer had suggested; (B) one image that always carries the tests and chooses at boot whether to run them.
 
@@ -130,7 +130,7 @@ Decision log for choices that are expensive to reverse: telemetry frame format, 
 ### D-011: BMP280 configuration, and its compensation lives in its driver
 
 - Date: 2026-11-27
-- Status: accepted; refines D-009; refined by D-013, which keeps this configuration and decides validity, freshness and reinitialization
+- Status: accepted; refines D-009; refined by D-013, which keeps this configuration and decides validity, freshness and reinitialization; section 2 of D-013 supersedes the reading below of the repeats at the acceptance as coincidences: identical raw values do not establish whether the same conversion was read twice
 
 **Context.** The BMP280 hands over two 20-bit raw values that mean nothing on their own: turning them into a temperature and a pressure takes twelve calibration words stored in the chip and the formulas of its datasheet (BST-BMP280-DS001 rev 1.26, 3.11.3), and the pressure formula needs an intermediate value of the temperature formula. D-009 had said that a sensor driver returns raw counts and that scaling and calibration are not its job, which was written with the MPU-6050 in mind. The sensor also had to be configured: forced or normal mode, the oversampling of each measurement, the filter and the standby time, for which the datasheet offers ready rows (Table 15), and the arithmetic had to be picked among the 64-bit integer formula, the 32-bit one (8.2) and the floating-point one (8.1). The author made the choices on 26 Nov 2026, and they are written up here at the close of M5.
 
@@ -195,7 +195,7 @@ The detailed specification must still define the exact data layouts, numeric sen
 ### D-013: Measurement bandwidth, freshness, validity and sensor recovery
 
 - Date: 2026-11-30
-- Status: accepted; refines D-008, D-009 and D-011
+- Status: accepted; refines D-008, D-009 and D-011; implemented in 9994726 and checked on the bench with the captures of 30 Nov and 1 Dec 2026 in the host repo, so the last sentence below describes the state of 30 Nov
 
 **Context.** D-012 defines how measurements are transmitted and how the receiver establishes frame integrity. A frame that passes its CRC does not necessarily contain a usable measurement. A successful I2C transaction does not establish that a sensor is correctly configured, that its output registers have been updated since the previous read, or that its values accurately describe the physical quantity.
 
