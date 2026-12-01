@@ -1,8 +1,8 @@
 # Telemetry protocol v1
 
-What the board sends to the host over the UART from M6 on. This file is the detailed protocol specification that [D-012](DECISIONS.md) refers to. D-012 holds the framing decision and its reasoning: COBS with a zero delimiter, the common header, the CRC, the byte order, and the receiver, compatibility and text rules. This file adds the byte layouts of the three frame types, the sensor status codes, the rules for the sequence number, the timestamps and the counters, the sender's rules after a failed transmission, the order of the receiver's checks, the size bounds and two reference frames, a SAMPLE and a CALIB.
+What the board sends to the host over the UART from M6 on. This file is the detailed protocol specification that [D-012](DECISIONS.md) refers to. D-012 holds the framing decision and its reasoning: COBS with a zero delimiter, the common header, the CRC, the byte order, and the receiver, compatibility and text rules. This file adds the byte layouts of the three frame types, the sensor status codes, the rules for the sequence number, the timestamps and the counters, the sender's rules after a failed transmission, the order of the receiver's checks, the size bounds and three reference frames, a SAMPLE, a DIAG and a CALIB.
 
-State on 30 Nov 2026: the specification of protocol version 1 and its reference SAMPLE are complete. D-012 and the general rules date from 27 Nov 2026. The detailed tables and the reference frame were agreed during the M6 work and written into this file on 28 Nov 2026, after D-012 was committed. The rules for a failed transmission in sections 2.1 and 7.3 were decided later the same day and added together with the reference CALIB of section 7.4. On 30 Nov 2026 D-013 decided the conditions under which the firmware assigns the existing sensor statuses, and sections 4.2, 4.4, 4.5, 5, 6.2, 7.5, 9 and 13 were amended to match; the wire format did not change. Documenting the format does not mean that the implementation or the acceptance of M6 is complete. The committed firmware sends SAMPLE and CALIB frames in NORMAL mode; the implementation of D-013 and of DIAG is still pending. Section 13 lists what this specification does not decide.
+State on 1 Dec 2026: the specification of protocol version 1 and its reference SAMPLE are complete. D-012 and the general rules date from 27 Nov 2026. The detailed tables and the reference frame were agreed during the M6 work and written into this file on 28 Nov 2026, after D-012 was committed. The rules for a failed transmission in sections 2.1 and 7.3 were decided later the same day and added together with the reference CALIB of section 7.4. On 30 Nov 2026 D-013 decided the conditions under which the firmware assigns the existing sensor statuses, and sections 4.2, 4.4, 4.5, 5, 6.2, 7.5, 9 and 13 were amended to match. Later that day the saturation of the DIAG interval counters was added to sections 6.1, 6.2, 6.3 and 13. Neither changed the wire format. On 1 Dec 2026 the reference DIAG of section 6.5 was added, taken from the firmware's self-test. The committed firmware sends all three frame types in NORMAL mode and implements D-013. Documenting and implementing the format does not mean that the acceptance of M6 is complete, and the milestone is still open. Section 13 records the three decisions taken after the layouts were agreed.
 
 ## 1. Scope and terminology
 
@@ -404,6 +404,79 @@ It wraps when the underlying millisecond clock wraps, approximately every 49.7 d
 
 DIAG does not repeat the latest temperatures or pressure because those measurements are already carried by SAMPLE.
 
+### 6.5. Reference DIAG
+
+A byte-level reference for the layout of section 6.1. Like the reference SAMPLE of section 11 it is a synthetic serialization example, not a measurement captured from the board. Its counter values were chosen for the firmware's self-test and are not asserted to describe a real interval.
+
+| Field | Value | Wire bytes |
+|---|---:|---|
+| `type` | `0x02` | `02` |
+| `version` | `0x01` | `01` |
+| `uptime_s` | 12 | `0C 00 00 00` |
+| `recover` | 3 | `03 00 00 00` |
+| `bus_clear` | 1 | `01 00 00 00` |
+| `mpu_ready` | 1 | `01` |
+| `mpu_ok` | 10 | `0A 00` |
+| `mpu_nack` | 0 | `00 00` |
+| `mpu_timeout` | 1 | `01 00` |
+| `mpu_bus` | 0 | `00 00` |
+| `mpu_other` | 0 | `00 00` |
+| `mpu_comp_error` | 0 | `00 00` |
+| `bmp_ready` | 1 | `01` |
+| `bmp_ok` | 9 | `09 00` |
+| `bmp_nack` | 0 | `00 00` |
+| `bmp_timeout` | 0 | `00 00` |
+| `bmp_bus` | 1 | `01 00` |
+| `bmp_other` | 0 | `00 00` |
+| `bmp_comp_error` | 2 | `02 00` |
+| `last_sample_seq` | 42 | `2A 00 00 00` |
+
+Protected bytes, 44 bytes:
+
+```text
+02 01 0C 00 00 00 03 00 00 00 01 00 00 00 01 0A
+00 00 00 01 00 00 00 00 00 00 00 01 09 00 00 00
+00 00 01 00 00 00 02 00 2A 00 00 00
+```
+
+CRC-16/IBM-3740 over these 44 bytes:
+
+`0xFBC0`
+
+The appended CRC bytes are `C0 FB`. They occupy offsets 44 and 45 of the decoded frame.
+
+Complete decoded frame, 46 bytes:
+
+```text
+02 01 0C 00 00 00 03 00 00 00 01 00 00 00 01 0A
+00 00 00 01 00 00 00 00 00 00 00 01 09 00 00 00
+00 00 01 00 00 00 02 00 2A 00 00 00 C0 FB
+```
+
+The decoded frame holds 31 zero bytes, so the COBS segment has 32 blocks and 47 bytes. Lengths of the non-zero runs of the decoded frame:
+
+```text
+3, 0, 0, 1, 0, 0, 1, 0, 0, 2, 0, 0, 1, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 2
+```
+
+The corresponding code bytes:
+
+```text
+04 01 01 02 01 01 02 01 01 03 01 01 02 01 01 01 01 01 01 03 01 01 01 01 02 01 01 02 02 01 01 03
+```
+
+Complete wire frame, 48 bytes:
+
+```text
+04 02 01 0C 01 01 02 03 01 01 02 01 01 01 03 01
+0A 01 01 02 01 01 01 01 01 01 01 03 01 09 01 01
+01 01 02 01 01 01 02 02 02 2A 01 01 03 C0 FB 00
+```
+
+The final `00` is the external frame delimiter.
+
+These are the bytes of the author's DIAG self-test in `src/selftest.c`, which compares the firmware's encoder with them, decoded and on the wire. Both verdicts passed in the author's regression run of 1 Dec 2026. An independent recalculation in review, with an encoder written from sections 2, 3 and 6.1, gives the same bytes.
+
 ## 7. CALIB, type `0x03`
 
 ### 7.1. Field layout
@@ -734,9 +807,9 @@ The corresponding nominal line utilization is `508 / 11520 × 100`, about 4.41%.
 
 This excludes boot text and the one-time CALIB frame.
 
-## 13. Decisions not supplied by this specification
+## 13. Decisions taken after the layouts were agreed
 
-The following matters remain separate from the agreed wire layouts and must not be filled in with unapproved choices.
+These three matters were left open when the wire layouts were agreed. The author has since decided each of them, and none of the decisions changed a frame layout or a receiver bound.
 
 ### DIAG counter representability
 
