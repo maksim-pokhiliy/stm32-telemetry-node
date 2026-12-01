@@ -805,7 +805,7 @@ At 115200 baud with 8N1, the nominal capacity is:
 
 The corresponding nominal line utilization is `508 / 11520 × 100`, about 4.41%.
 
-This excludes boot text and the one-time CALIB frame.
+This excludes the boot text and the CALIB frame that follows each successful BMP280 initialization (section 7.2), 30 bytes on the wire.
 
 ## 13. Decisions taken after the layouts were agreed
 
