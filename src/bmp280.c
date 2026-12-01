@@ -21,10 +21,14 @@
 
 #define BMP280_CONFIG_VALUE 0x28u
 #define BMP280_CTRL_MEAS_VALUE 0x57u
+#define BMP280_CTRL_BLOCK_LEN 2u
+#define BMP280_CTRL_MEAS_MASK 0xFFu
+#define BMP280_CONFIG_MASK 0xFDu
 
 #define BMP280_CALIB_LEN 24u
 #define BMP280_RAW_LEN 6u
 #define BMP280_STARTUP_DELAY_MS 2u
+#define BMP280_MEASURE_SETTLE_MS 45u
 #define BMP280_IM_UPDATE_TIMEOUT_MS 5u
 #define BMP280_REG_PRESS_MSB 0xF7u
 
@@ -47,6 +51,7 @@ static int16_t bmp280_make_int16_le(uint8_t lsb, uint8_t msb);
 static uint32_t bmp280_make_uint20(uint8_t msb, uint8_t lsb, uint8_t xlsb);
 static status_t bmp280_wait_im_update(void);
 static void bmp280_decode_calib(const uint8_t *raw);
+static status_t bmp280_check_config(void);
 
 static uint16_t bmp280_make_uint16_le(uint8_t lsb, uint8_t msb) {
   return (uint16_t)(((uint16_t)msb << 8) | lsb);
@@ -97,6 +102,23 @@ static status_t bmp280_wait_im_update(void) {
       return DRIVER_TIMEOUT;
     }
   }
+}
+
+static status_t bmp280_check_config(void) {
+  uint8_t cfg[BMP280_CTRL_BLOCK_LEN];
+
+  status_t status = i2c_read_reg(BMP280_ADDR, BMP280_REG_CTRL_MEAS, cfg,
+                                 BMP280_CTRL_BLOCK_LEN);
+  if (status != DRIVER_OK) {
+    return status;
+  }
+
+  if ((cfg[0] & BMP280_CTRL_MEAS_MASK) != BMP280_CTRL_MEAS_VALUE ||
+      (cfg[1] & BMP280_CONFIG_MASK) != BMP280_CONFIG_VALUE) {
+    return DRIVER_INVALID_DATA;
+  }
+
+  return DRIVER_OK;
 }
 
 status_t bmp280_init(void) {
@@ -151,6 +173,8 @@ status_t bmp280_init(void) {
   if (status != DRIVER_OK) {
     return status;
   }
+
+  systick_delay_ms(BMP280_MEASURE_SETTLE_MS);
 
   bmp280_calib_valid = true;
 
@@ -285,6 +309,11 @@ status_t bmp280_read_raw(bmp280_raw_sample_t *sample) {
   status_t status =
       i2c_read_reg(BMP280_ADDR, BMP280_REG_PRESS_MSB, raw, BMP280_RAW_LEN);
 
+  if (status != DRIVER_OK) {
+    return status;
+  }
+
+  status = bmp280_check_config();
   if (status != DRIVER_OK) {
     return status;
   }

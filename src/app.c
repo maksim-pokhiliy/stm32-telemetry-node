@@ -17,6 +17,7 @@
 
 #define MPU_SAMPLE_PERIOD_MS 100u
 #define BMP_SAMPLE_PERIOD_MS 100u
+#define SENSOR_REINIT_PERIOD_MS 1000u
 #define MPU_SAMPLE_VALUE_COUNT 7u
 
 typedef struct {
@@ -34,6 +35,8 @@ static sensor_stats_t mpu_stats;
 static sensor_stats_t bmp_stats;
 static bool mpu_is_ready;
 static bool bmp_is_ready;
+static uint32_t mpu_fail_ms;
+static uint32_t bmp_fail_ms;
 static uint32_t next_seq;
 static bool need_boundary = true;
 static bool calib_pending;
@@ -46,7 +49,10 @@ static void mpu_print_temp_centi(int16_t raw);
 static void user_button_init(void);
 static void bmp280_stream_step(void);
 static bool user_button_is_pressed(void);
-static void sensor_stats_classify_i2c(sensor_stats_t *stats, status_t status);
+static void sensor_stats_classify(sensor_stats_t *stats, status_t status);
+static void sensor_mark_failed(bool *ready, uint32_t *fail_ms);
+static void bmp_mark_failed(void);
+static void try_recover_sensors(void);
 static void sensor_stats_reset(sensor_stats_t *stats);
 static void sensor_stats_print(const char *name, const sensor_stats_t *stats,
                                bool is_ready);
@@ -72,16 +78,28 @@ static void mpu_print_sample(const mpu6050_sample_t *sample) {
   uart_send_message("\r\n");
 }
 
-static void sensor_stats_classify_i2c(sensor_stats_t *stats, status_t status) {
+static void sensor_stats_classify(sensor_stats_t *stats, status_t status) {
   if (status == DRIVER_NO_ACK_ADDR || status == DRIVER_NO_ACK_DATA) {
     stats->nack++;
   } else if (status == DRIVER_TIMEOUT) {
     stats->timeout++;
   } else if (status == DRIVER_BUS_ERROR) {
     stats->bus++;
+  } else if (status == DRIVER_INVALID_DATA) {
+    stats->comp_error++;
   } else {
     stats->other++;
   }
+}
+
+static void sensor_mark_failed(bool *ready, uint32_t *fail_ms) {
+  *ready = false;
+  *fail_ms = systick_get_ms();
+}
+
+static void bmp_mark_failed(void) {
+  sensor_mark_failed(&bmp_is_ready, &bmp_fail_ms);
+  calib_pending = false;
 }
 
 static void sensor_stats_reset(sensor_stats_t *stats) {
@@ -96,12 +114,6 @@ static void sensor_stats_reset(sensor_stats_t *stats) {
 static void sensor_stats_print(const char *name, const sensor_stats_t *stats,
                                bool is_ready) {
   uart_send_message(name);
-
-  if (!is_ready) {
-    uart_send_message(": not ready\r\n");
-    return;
-  }
-
   uart_send_decimal(": ok=", stats->ok);
   uart_send_decimal(" nack=", stats->nack);
   uart_send_decimal(" timeout=", stats->timeout);
@@ -110,6 +122,10 @@ static void sensor_stats_print(const char *name, const sensor_stats_t *stats,
 
   if (stats->comp_error > 0u || name[0] == 'b') {
     uart_send_decimal(" comp_error=", stats->comp_error);
+  }
+
+  if (!is_ready) {
+    uart_send_message(" not_ready");
   }
 
   uart_send_message("\r\n");
@@ -133,7 +149,8 @@ static void mpu_stream_step(void) {
     mpu_print_sample(&mpu_sample);
     mpu_print_temp_centi(mpu_sample.temp);
   } else {
-    sensor_stats_classify_i2c(&mpu_stats, status);
+    sensor_stats_classify(&mpu_stats, status);
+    sensor_mark_failed(&mpu_is_ready, &mpu_fail_ms);
 
     uart_send_value("mpu read: status=0x", (uint32_t)status);
     uart_send_message("\r\n");
@@ -192,7 +209,8 @@ static void bmp280_stream_step(void) {
   status_t status = bmp280_read_raw(&raw);
 
   if (status != DRIVER_OK) {
-    sensor_stats_classify_i2c(&bmp_stats, status);
+    sensor_stats_classify(&bmp_stats, status);
+    bmp_mark_failed();
 
     uart_send_value("bmp read: status=0x", (uint32_t)status);
     uart_send_message("\r\n");
@@ -239,11 +257,14 @@ static uint8_t status_to_telemetry(status_t status) {
     return TELEMETRY_STATUS_TIMEOUT;
   case DRIVER_BUS_ERROR:
     return TELEMETRY_STATUS_BUS_ERROR;
+  case DRIVER_INVALID_DATA:
+    return TELEMETRY_STATUS_INVALID_DATA;
   case DRIVER_INVALID_ARG:
   case DRIVER_WRONG_ID:
-  default:
     return TELEMETRY_STATUS_OTHER_ERROR;
   }
+
+  return TELEMETRY_STATUS_OTHER_ERROR;
 }
 
 static status_t send_frame_with_boundary(const uint8_t *frame, size_t len) {
@@ -353,8 +374,9 @@ static void collect_and_send_sample(void) {
 
     if (st != DRIVER_OK) {
       sample.mpu_status = status_to_telemetry(st);
-      sensor_stats_classify_i2c(&mpu_stats, st);
+      sensor_stats_classify(&mpu_stats, st);
       zero_mpu_fields(&sample);
+      sensor_mark_failed(&mpu_is_ready, &mpu_fail_ms);
     } else {
       int32_t temp_centi = mpu_temp_raw_to_centi(raw.temp);
       if (temp_centi < -32768 || temp_centi > 32767) {
@@ -386,8 +408,9 @@ static void collect_and_send_sample(void) {
 
     if (st != DRIVER_OK) {
       sample.bmp_status = status_to_telemetry(st);
-      sensor_stats_classify_i2c(&bmp_stats, st);
+      sensor_stats_classify(&bmp_stats, st);
       zero_bmp_fields(&sample);
+      bmp_mark_failed();
     } else {
       const bmp280_calib_t *calib = bmp280_get_calibration();
       bmp280_sample_t compensated;
@@ -436,6 +459,35 @@ static bool user_button_is_pressed(void) {
   return (*gpioc_idr & GPIOC_IDR_PC13_MASK) == 0u;
 }
 
+static void try_recover_sensors(void) {
+  uint32_t now_ms = systick_get_ms();
+
+  if (!mpu_is_ready &&
+      systick_elapsed_ms(now_ms, mpu_fail_ms) >= SENSOR_REINIT_PERIOD_MS) {
+    status_t st = mpu6050_init();
+    if (st == DRIVER_OK) {
+      mpu_is_ready = true;
+    } else {
+      mpu_fail_ms = systick_get_ms();
+    }
+  }
+
+  now_ms = systick_get_ms();
+
+  if (!bmp_is_ready &&
+      systick_elapsed_ms(now_ms, bmp_fail_ms) >= SENSOR_REINIT_PERIOD_MS) {
+    status_t st = bmp280_init();
+    if (st == DRIVER_OK) {
+      bmp_is_ready = true;
+      if (normal_mode) {
+        calib_pending = true;
+      }
+    } else {
+      bmp_fail_ms = systick_get_ms();
+    }
+  }
+}
+
 int main(void) {
   volatile uint32_t *const gpioa_moder = (volatile uint32_t *)GPIOA_MODER_ADDR;
   volatile uint32_t *const gpioa_bsrr = (volatile uint32_t *)GPIOA_BSRR_ADDR;
@@ -477,7 +529,11 @@ int main(void) {
       uart_send_value("mpu6050_init: status=0x", (uint32_t)mpu_init_result);
       uart_send_message("\r\n");
     }
-    mpu_is_ready = (mpu_init_result == DRIVER_OK);
+    if (mpu_init_result == DRIVER_OK) {
+      mpu_is_ready = true;
+    } else {
+      sensor_mark_failed(&mpu_is_ready, &mpu_fail_ms);
+    }
 
     status_t bmp_init_result = bmp280_init();
     if (selftest_requested) {
@@ -489,9 +545,15 @@ int main(void) {
       if (normal_mode) {
         calib_pending = true;
       }
+    } else {
+      bmp_mark_failed();
     }
-  } else if (selftest_requested) {
-    uart_send_message("i2c_init: FAIL\r\n");
+  } else {
+    sensor_mark_failed(&mpu_is_ready, &mpu_fail_ms);
+    bmp_mark_failed();
+    if (selftest_requested) {
+      uart_send_message("i2c_init: FAIL\r\n");
+    }
   }
 
   bool led_is_on = true;
@@ -514,31 +576,38 @@ int main(void) {
       last_led_toggle_ms = now_ms;
     }
 
+    try_recover_sensors();
+    now_ms = systick_get_ms();
+
     if (normal_mode) {
       if (systick_elapsed_ms(now_ms, last_sample_ms) >= MPU_SAMPLE_PERIOD_MS) {
+        last_sample_ms = now_ms;
         if (calib_pending) {
           try_send_calib();
         }
         collect_and_send_sample();
-        last_sample_ms = now_ms;
       }
     } else {
       if (mpu_is_ready && (systick_elapsed_ms(now_ms, last_sample_ms) >=
                            MPU_SAMPLE_PERIOD_MS)) {
-        mpu_stream_step();
         last_sample_ms = now_ms;
+        mpu_stream_step();
       }
+
+      now_ms = systick_get_ms();
 
       if (bmp_is_ready && (systick_elapsed_ms(now_ms, last_bmp_sample_ms) >=
                            BMP_SAMPLE_PERIOD_MS)) {
-        bmp280_stream_step();
         last_bmp_sample_ms = now_ms;
+        bmp280_stream_step();
       }
+
+      now_ms = systick_get_ms();
 
       if (systick_elapsed_ms(now_ms, last_uptime_report_ms) >=
           UART_REPORT_DELAY_MS) {
-        uptime_report(now_ms);
         last_uptime_report_ms = now_ms;
+        uptime_report(now_ms);
       }
     }
   }
