@@ -28,7 +28,7 @@ uint32_t systick_elapsed_ms(uint32_t now_ms, uint32_t start_ms) {
 }
 
 void systick_delay_ms(uint32_t duration_ms) {
-  if (duration_ms == 0u) {
+  if (duration_ms == 0u || duration_ms == UINT32_MAX) {
     return;
   }
 

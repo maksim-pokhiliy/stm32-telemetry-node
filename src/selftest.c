@@ -44,7 +44,7 @@ static void telemetry_sample_selftest(void);
 static void telemetry_cobs_selftest(void);
 static void telemetry_calib_selftest(void);
 static void telemetry_diag_selftest(void);
-static void i2c_test_verdict(const char *label, bool is_passed);
+static void test_verdict(const char *label, bool is_passed);
 static uint32_t i2c_scan(void);
 static void i2c_selftest(void);
 
@@ -75,7 +75,7 @@ static void mpu_temp_selftest(void) {
     }
   }
 
-  i2c_test_verdict("temp conversion table", is_passed);
+  test_verdict("temp conversion table", is_passed);
 }
 
 static void bmp_temp_selftest(void) {
@@ -88,7 +88,7 @@ static void bmp_temp_selftest(void) {
     int32_t expected_t_fine;
     const char *label;
   } cases[] = {
-      {519888u, 27504u, 26435, -1000, 2508, 128422, "bosch §3.12"},
+      {519888u, 27504u, 26435, -1000, 2508, 128422, "bosch section 3.12"},
       {532096u, 28492u, 26521, 50, 2410, 123400, "real sample"},
       {400000u, 28492u, 26521, 50, -1766, -90432, "negative"},
   };
@@ -125,7 +125,7 @@ static void bmp_temp_selftest(void) {
     }
   }
 
-  i2c_test_verdict("bmp temp compensation", is_passed);
+  test_verdict("bmp temp compensation", is_passed);
 }
 
 static void bmp_press_selftest(void) {
@@ -157,18 +157,17 @@ static void bmp_press_selftest(void) {
 
   status_t status = bmp280_compensate(&raw, &bosch_calib, &sample);
 
-  uart_send_message("bosch §3.12 press_q24_8=");
+  uart_send_message("bosch section 3.12 press_q24_8=");
   uart_send_uint32(sample.press_q24_8);
   uart_send_message("\r\n");
 
+  /* Exact integer algorithm result. The datasheet prints 25767236;
+   * the difference of 3 is inside its rounding, so a separate tolerance
+   * check accepts no extra value once the exact match is required. */
   const int64_t algorithm_expected = 25767233;
-  const int64_t datasheet_expected = 25767236;
   const int64_t got = (int64_t)sample.press_q24_8;
-  const int64_t algo_diff = got - algorithm_expected;
-  const int64_t sheet_diff = got - datasheet_expected;
 
-  if (status != DRIVER_OK || algo_diff != 0 || sheet_diff < -4 ||
-      sheet_diff > 4) {
+  if (status != DRIVER_OK || got != algorithm_expected) {
     is_passed = false;
   }
 
@@ -186,10 +185,10 @@ static void bmp_press_selftest(void) {
     is_passed = false;
   }
 
-  i2c_test_verdict("bmp press compensation", is_passed);
+  test_verdict("bmp press compensation", is_passed);
 }
 
-static void i2c_test_verdict(const char *label, bool is_passed) {
+static void test_verdict(const char *label, bool is_passed) {
   uart_send_message(label);
   uart_send_message(is_passed ? ": PASS\r\n" : ": FAIL\r\n");
 }
@@ -238,7 +237,7 @@ static void i2c_selftest(void) {
   uart_send_value("write status=0x", (uint32_t)write_status);
   uart_send_message("\r\n");
 
-  i2c_test_verdict("test 1 (write to 0x68)", write_status == DRIVER_OK);
+  test_verdict("test 1 (write to 0x68)", write_status == DRIVER_OK);
 
   status_t invalid_write_status =
       i2c_write_reg(I2C_TEST_INVALID_ADDR, I2C_TEST_REG, I2C_TEST_VALUE);
@@ -246,8 +245,8 @@ static void i2c_selftest(void) {
   uart_send_value("invalid write status=0x", (uint32_t)invalid_write_status);
   uart_send_message("\r\n");
 
-  i2c_test_verdict("test2 (write to 0xE8)",
-                   invalid_write_status == DRIVER_INVALID_ARG);
+  test_verdict("test2 (write to 0xE8)",
+               invalid_write_status == DRIVER_INVALID_ARG);
 
   status_t absent_status =
       i2c_write_reg(I2C_TEST_ABSENT_ADDR, I2C_TEST_REG, I2C_TEST_VALUE);
@@ -260,7 +259,7 @@ static void i2c_selftest(void) {
   bool is_nack_test_passed = absent_status == DRIVER_NO_ACK_ADDR &&
                              found_after_nack == I2C_TEST_EXPECTED_CHIPS;
 
-  i2c_test_verdict("test 3 (nack on 0x50, then scan)", is_nack_test_passed);
+  test_verdict("test 3 (nack on 0x50, then scan)", is_nack_test_passed);
 
   uint32_t recover_count_before = i2c_get_recover_count();
   uint32_t ok_count = 0u;
@@ -295,7 +294,7 @@ static void i2c_selftest(void) {
   bool is_series_passed =
       ok_count == I2C_TEST_WRITE_COUNT && recover_count == 0u;
 
-  i2c_test_verdict("test 4 (100 writes)", is_series_passed);
+  test_verdict("test 4 (100 writes)", is_series_passed);
 
   uint32_t recover_before_invalid = i2c_get_recover_count();
 
@@ -335,7 +334,7 @@ static void i2c_selftest(void) {
       null_buf_status == DRIVER_INVALID_ARG && buf_unchanged &&
       recover_invalid == 0u;
 
-  i2c_test_verdict("test 5 (invalid read args)", is_invalid_read_passed);
+  test_verdict("test 5 (invalid read args)", is_invalid_read_passed);
 
   uint8_t val = 0;
 
@@ -346,9 +345,8 @@ static void i2c_selftest(void) {
   uart_send_value(" val=0x", val);
   uart_send_message("\r\n");
 
-  i2c_test_verdict("test 6 (read 0x75 from 0x68)",
-                   whoami_68_status == DRIVER_OK &&
-                       val == I2C_TEST_WHOAMI_VAL_68);
+  test_verdict("test 6 (read 0x75 from 0x68)",
+               whoami_68_status == DRIVER_OK && val == I2C_TEST_WHOAMI_VAL_68);
 
   val = 0;
 
@@ -359,9 +357,8 @@ static void i2c_selftest(void) {
   uart_send_value(" val=0x", val);
   uart_send_message("\r\n");
 
-  i2c_test_verdict("test 7 (read 0xD0 from 0x76)",
-                   whoami_76_status == DRIVER_OK &&
-                       val == I2C_TEST_WHOAMI_VAL_76);
+  test_verdict("test 7 (read 0xD0 from 0x76)",
+               whoami_76_status == DRIVER_OK && val == I2C_TEST_WHOAMI_VAL_76);
 
   status_t write_00_status = i2c_write_reg(I2C_TEST_DEV_ADDR, I2C_TEST_PWR_REG,
                                            I2C_TEST_PWR_VAL_INTERNAL);
@@ -398,7 +395,7 @@ static void i2c_selftest(void) {
       read_00 == I2C_TEST_PWR_VAL_INTERNAL && write_01_status == DRIVER_OK &&
       read_01_status == DRIVER_OK && read_01 == I2C_TEST_PWR_VAL_PLL;
 
-  i2c_test_verdict("test 8 (write/read 0x6B)", is_rw_passed);
+  test_verdict("test 8 (write/read 0x6B)", is_rw_passed);
 
   uint8_t absent_buf = 0xAA;
 
@@ -415,8 +412,7 @@ static void i2c_selftest(void) {
       absent_read_status == DRIVER_NO_ACK_ADDR && absent_buf == 0xAA &&
       found_after_absent_read == I2C_TEST_EXPECTED_CHIPS;
 
-  i2c_test_verdict("test 9 (nack on read 0x50, then scan)",
-                   is_absent_read_passed);
+  test_verdict("test 9 (nack on read 0x50, then scan)", is_absent_read_passed);
 
   uint32_t recover_before_reads = i2c_get_recover_count();
   uint32_t read_ok = 0u;
@@ -447,7 +443,7 @@ static void i2c_selftest(void) {
 
   bool is_reads_passed = read_ok == I2C_TEST_WRITE_COUNT && recover_reads == 0u;
 
-  i2c_test_verdict("test 10 (100 reads 0x75)", is_reads_passed);
+  test_verdict("test 10 (100 reads 0x75)", is_reads_passed);
 
   uint32_t recover_before_pairs = i2c_get_recover_count();
   uint32_t pair_ok = 0u;
@@ -476,7 +472,7 @@ static void i2c_selftest(void) {
 
   bool is_pairs_passed = pair_ok == I2C_TEST_WRITE_COUNT && recover_pairs == 0u;
 
-  i2c_test_verdict("test 11 (100 write/read pairs)", is_pairs_passed);
+  test_verdict("test 11 (100 write/read pairs)", is_pairs_passed);
 
   uint8_t reg_vals[24] = {0};
   bool passes_match = true;
@@ -521,7 +517,7 @@ static void i2c_selftest(void) {
 
   bool is_calib_passed = passes_match && all_ok && has_different;
 
-  i2c_test_verdict("test 12 (calib 0x88-0x9F twice)", is_calib_passed);
+  test_verdict("test 12 (calib 0x88-0x9F twice)", is_calib_passed);
 
   uint8_t etalon[24] = {0};
   bool etalon_ok = true;
@@ -570,7 +566,7 @@ static void i2c_selftest(void) {
   bool is_win2_passed =
       etalon_ok && win_ok && match_ok && guard_ok && recover_win == 0u;
 
-  i2c_test_verdict("test 13 (2-byte windows on calib)", is_win2_passed);
+  test_verdict("test 13 (2-byte windows on calib)", is_win2_passed);
 
   uint8_t etalon3[24] = {0};
   bool etalon3_ok = true;
@@ -620,7 +616,7 @@ static void i2c_selftest(void) {
   bool is_win3_passed =
       etalon3_ok && win3_ok && match3_ok && guard3_ok && recover_win3 == 0u;
 
-  i2c_test_verdict("test 14 (3-byte windows on calib)", is_win3_passed);
+  test_verdict("test 14 (3-byte windows on calib)", is_win3_passed);
 
   uint8_t etalon4[24] = {0};
   bool etalon4_ok = true;
@@ -670,7 +666,7 @@ static void i2c_selftest(void) {
   bool is_win4_passed =
       etalon4_ok && win4_ok && match4_ok && guard4_ok && recover_win4 == 0u;
 
-  i2c_test_verdict("test 15 (4-byte windows on calib)", is_win4_passed);
+  test_verdict("test 15 (4-byte windows on calib)", is_win4_passed);
 
   uint8_t etalon24[24] = {0};
   bool etalon24_ok = true;
@@ -715,7 +711,7 @@ static void i2c_selftest(void) {
   bool is_full24_passed = etalon24_ok && full_st == DRIVER_OK && full_match &&
                           full_guard && recover_full == 0u;
 
-  i2c_test_verdict("test 16 (24-byte read calib)", is_full24_passed);
+  test_verdict("test 16 (24-byte read calib)", is_full24_passed);
 
   uint8_t etalon_16a[3] = {0};
   bool etalon_16a_ok = true;
@@ -747,9 +743,8 @@ static void i2c_selftest(void) {
   uart_send_value(" match=0x", match_16a);
   uart_send_message("\r\n");
 
-  i2c_test_verdict("test 17a (2 then 1)",
-                   etalon_16a_ok && st_16a_2 == DRIVER_OK &&
-                       st_16a_1 == DRIVER_OK && match_16a);
+  test_verdict("test 17a (2 then 1)", etalon_16a_ok && st_16a_2 == DRIVER_OK &&
+                                          st_16a_1 == DRIVER_OK && match_16a);
 
   uint8_t etalon_16b[5] = {0};
   bool etalon_16b_ok = true;
@@ -783,9 +778,8 @@ static void i2c_selftest(void) {
   uart_send_value(" match=0x", match_16b);
   uart_send_message("\r\n");
 
-  i2c_test_verdict("test 17b (2 then 3)",
-                   etalon_16b_ok && st_16b_2 == DRIVER_OK &&
-                       st_16b_3 == DRIVER_OK && match_16b);
+  test_verdict("test 17b (2 then 3)", etalon_16b_ok && st_16b_2 == DRIVER_OK &&
+                                          st_16b_3 == DRIVER_OK && match_16b);
 
   uint8_t buf_16c[3] = {0xAA, 0xAA, 0xAA};
 
@@ -806,11 +800,10 @@ static void i2c_selftest(void) {
   uart_send_value(" val=0x", readback_16c);
   uart_send_message("\r\n");
 
-  i2c_test_verdict("test 17c (2 from 0x76 then write/read 0x68)",
-                   st_16c_read == DRIVER_OK && st_16c_write == DRIVER_OK &&
-                       st_16c_readback == DRIVER_OK &&
-                       readback_16c == I2C_TEST_PWR_VAL_PLL &&
-                       buf_16c[2] == 0xAA);
+  test_verdict("test 17c (2 from 0x76 then write/read 0x68)",
+               st_16c_read == DRIVER_OK && st_16c_write == DRIVER_OK &&
+                   st_16c_readback == DRIVER_OK &&
+                   readback_16c == I2C_TEST_PWR_VAL_PLL && buf_16c[2] == 0xAA);
 
   uint8_t etalon_17a = 0;
 
@@ -836,9 +829,9 @@ static void i2c_selftest(void) {
   uart_send_value(" val=0x", buf_17a_ok);
   uart_send_message("\r\n");
 
-  i2c_test_verdict("test 18a (2 from 0x50 then 1 from 0x76)",
-                   etalon_17a_st == DRIVER_OK && nack_ok_17a &&
-                       st_17a_ok == DRIVER_OK && buf_17a_ok == etalon_17a);
+  test_verdict("test 18a (2 from 0x50 then 1 from 0x76)",
+               etalon_17a_st == DRIVER_OK && nack_ok_17a &&
+                   st_17a_ok == DRIVER_OK && buf_17a_ok == etalon_17a);
 
   uint8_t etalon_17b[3] = {0};
   bool etalon_17b_ok = true;
@@ -882,9 +875,9 @@ static void i2c_selftest(void) {
   uart_send_value(" found=0x", found_17b);
   uart_send_message("\r\n");
 
-  i2c_test_verdict("test 18b (3 from 0x50 then 1+2 from 0x76 + scan)",
-                   etalon_17b_ok && nack_ok_17b && after_ok_17b &&
-                       found_17b == I2C_TEST_EXPECTED_CHIPS);
+  test_verdict("test 18b (3 from 0x50 then 1+2 from 0x76 + scan)",
+               etalon_17b_ok && nack_ok_17b && after_ok_17b &&
+                   found_17b == I2C_TEST_EXPECTED_CHIPS);
 
   uint8_t etalon18[24] = {0};
   bool etalon18_ok = true;
@@ -941,7 +934,7 @@ static void i2c_selftest(void) {
   bool is_full100_passed =
       etalon18_ok && ok_18 == I2C_TEST_WRITE_COUNT && recover_18 == 0u;
 
-  i2c_test_verdict("test 19 (100x 24-byte calib)", is_full100_passed);
+  test_verdict("test 19 (100x 24-byte calib)", is_full100_passed);
 }
 
 static void crc16_selftest(void) {

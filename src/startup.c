@@ -1,3 +1,4 @@
+#include "systick.h"
 #include <stdint.h>
 
 extern unsigned char STACK_TOP;
@@ -9,7 +10,6 @@ extern unsigned char BSS_SRAM_END;
 
 void Reset_Handler(void);
 void Default_Handler(void);
-extern void SysTick_Handler(void);
 
 int main(void);
 

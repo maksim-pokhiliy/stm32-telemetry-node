@@ -46,10 +46,10 @@ static bool normal_mode;
 
 static void uptime_report(uint32_t now_ms);
 static void mpu_print_sample(const mpu6050_sample_t *sample);
-static void mpu_stream_step(void);
+static bool mpu_stream_step(void);
 static void mpu_print_temp_centi(int16_t raw);
 static void user_button_init(void);
-static void bmp280_stream_step(void);
+static void bmp_stream_step(void);
 static bool user_button_is_pressed(void);
 static void sensor_stats_classify(sensor_stats_t *stats, status_t status);
 static void sensor_mark_failed(bool *ready, uint32_t *fail_ms);
@@ -124,9 +124,7 @@ static void sensor_stats_print(const char *name, const sensor_stats_t *stats,
   uart_send_decimal(" bus=", stats->bus);
   uart_send_decimal(" other=", stats->other);
 
-  if (stats->comp_error > 0u || name[0] == 'b') {
-    uart_send_decimal(" comp_error=", stats->comp_error);
-  }
+  uart_send_decimal(" comp_error=", stats->comp_error);
 
   if (!is_ready) {
     uart_send_message(" not_ready");
@@ -135,30 +133,25 @@ static void sensor_stats_print(const char *name, const sensor_stats_t *stats,
   uart_send_message("\r\n");
 }
 
-static void mpu_stream_step(void) {
+static bool mpu_stream_step(void) {
   status_t status = mpu6050_read_sample(&mpu_sample);
 
   if (status == DRIVER_OK) {
-    static bool first_sample_reported = false;
-
-    if (!first_sample_reported) {
-      uart_send_decimal("boot_first_sample_ms=", systick_get_ms());
-      uart_send_message("\r\n");
-
-      first_sample_reported = true;
-    }
-
     mpu_stats.ok++;
 
     mpu_print_sample(&mpu_sample);
     mpu_print_temp_centi(mpu_sample.temp);
-  } else {
-    sensor_stats_classify(&mpu_stats, status);
-    sensor_mark_failed(&mpu_is_ready, &mpu_fail_ms);
 
-    uart_send_value("mpu read: status=0x", (uint32_t)status);
-    uart_send_message("\r\n");
+    return true;
   }
+
+  sensor_stats_classify(&mpu_stats, status);
+  sensor_mark_failed(&mpu_is_ready, &mpu_fail_ms);
+
+  uart_send_value("mpu read: status=0x", (uint32_t)status);
+  uart_send_message("\r\n");
+
+  return false;
 }
 
 static void mpu_print_temp_centi(int16_t raw) {
@@ -207,7 +200,7 @@ static void user_button_init(void) {
       (*gpioc_pupdr & ~GPIOC_PUPDR_PC13_MASK) | GPIOC_PUPDR_PC13_NOPULL;
 }
 
-static void bmp280_stream_step(void) {
+static void bmp_stream_step(void) {
   bmp280_raw_sample_t raw;
 
   status_t status = bmp280_read_raw(&raw);
@@ -608,6 +601,7 @@ int main(void) {
   }
 
   bool led_is_on = true;
+  bool first_sample_reported = false;
   uint32_t last_led_toggle_ms = systick_get_ms();
   uint32_t last_sample_ms = systick_get_ms();
   uint32_t last_bmp_sample_ms = systick_get_ms();
@@ -650,7 +644,13 @@ int main(void) {
       if (mpu_is_ready && (systick_elapsed_ms(now_ms, last_sample_ms) >=
                            MPU_SAMPLE_PERIOD_MS)) {
         last_sample_ms = now_ms;
-        mpu_stream_step();
+
+        if (mpu_stream_step() && !first_sample_reported) {
+          uart_send_decimal("boot_first_sample_ms=", systick_get_ms());
+          uart_send_message("\r\n");
+
+          first_sample_reported = true;
+        }
       }
 
       now_ms = systick_get_ms();
@@ -658,7 +658,7 @@ int main(void) {
       if (bmp_is_ready && (systick_elapsed_ms(now_ms, last_bmp_sample_ms) >=
                            BMP_SAMPLE_PERIOD_MS)) {
         last_bmp_sample_ms = now_ms;
-        bmp280_stream_step();
+        bmp_stream_step();
       }
 
       now_ms = systick_get_ms();
