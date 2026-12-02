@@ -43,6 +43,8 @@ Milestones, in order: M1 toolchain bring-up and LED blink, M2 UART hello to host
 
 ## Docs
 
+- `README.md`: the short public face. It says what the project is and carries the highlights, the status, how it works, the bench results, the build and the roadmap. It stays short: a closed milestone changes the status paragraph, a roadmap checkbox and the numbers in its tables, and its full record goes into the milestone log.
+- `docs/MILESTONES.md`: the milestone log. For each milestone it holds what was set up, the bench numbers and the "Not verified" list. These were the README's milestone paragraphs until 2 Dec 2026, when the author asked for a README that reads like one. An entry describes the firmware as it was when its milestone closed.
 - `docs/DECISIONS.md`: append-only log for choices that are expensive to reverse. One `D-NNN` entry per decision using the template in the file, appended under `## Log`. A changed mind is a new entry that supersedes the old one, never a rewrite; only the old entry's status line gets the pointer.
 - `docs/HARDWARE.md`: bill of materials, bench tools and wiring. Wiring is recorded only after the bench confirms it: the I2C sensors went in at M3, the servo and the rangefinder follow at M9 and M10.
 
