@@ -2,6 +2,16 @@
 
 Bare-metal C telemetry node on an STM32 Nucleo-F411RE: MPU-6050 (IMU) and BMP280 (barometer) over I2C, telemetry streamed to a host over UART. The host side, a serial-to-MQTT bridge and a web dashboard, lives in a [separate repo](https://github.com/maksim-pokhiliy/stm32-telemetry-host). Phase 3 puts a TF-Luna rangefinder on a servo, sweeps the room and draws a live map in that dashboard.
 
+## Highlights
+
+Phase 1, the telemetry node, shipped on 1 Dec 2026. What it holds:
+
+- **Hand-written bare-metal C with no vendor HAL and no CMSIS.** The firmware brings its own startup code, vector table, linker script and register definitions ([D-006](docs/DECISIONS.md), [D-007](docs/DECISIONS.md)). How AI was and was not used is under [Status](#status).
+- **Drivers that do not hang.** Polled UART and I2C drivers at register level, with every wait bounded by the SysTick counter ([D-008](docs/DECISIONS.md)). A sensor that holds SDA low is clocked free, and both sensors come back on their own after the SDA wire is pulled and put back ([D-013](docs/DECISIONS.md)).
+- **Sensor arithmetic checked digit for digit.** The BMP280 driver compensates in integers by the datasheet formulas, and at the acceptance 1001 consecutive samples matched an independent implementation.
+- **A protocol specified before the code.** COBS framing, a CRC-16, three frame types and a version byte, in [docs/TELEMETRY.md](docs/TELEMETRY.md). The bench captures in the [host repo](https://github.com/maksim-pokhiliy/stm32-telemetry-host) are the fixtures its parser will be built on.
+- **Tested on the target.** One image has a self-test boot mode that prints 67 verdicts, and the sections below say what was not verified. The image is 23300 bytes.
+
 ## Why
 
 Seven-plus years as a software engineer on web products, including real-time device control over MQTT, none of it on the firmware side. I am moving into embedded, and this repository is where that happens in public: one microcontroller, two sensors, one serial link, written from scratch while I learn C and the STM32 platform. An IMU and a barometer are the sensor pair flight controllers start from; phase 1 stops at reading them and streaming the data. Phase 2 puts that data in a browser, which is the stack I already know. Phase 3 adds a scanning rangefinder, because a map drawing itself in a browser is a better demo than a column of numbers.
