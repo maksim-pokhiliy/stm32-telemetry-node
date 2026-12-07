@@ -12,7 +12,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LED_TOGGLE_DELAY_MS 500u
+#define LED_BREATH_STEP_MS 100u
+#define LED_DUTY_STEP_PERCENT 5u
+#define LED_PWM_PSC 15u
+#define LED_PWM_ARR 999u
+#define LED_PWM_PERIOD_TICKS (LED_PWM_ARR + 1u)
+#define LED_PWM_FULL_PERCENT 100u
 #define UART_REPORT_DELAY_MS 1000u
 #define DIAG_PERIOD_MS 1000u
 
@@ -29,6 +34,9 @@ typedef struct {
   uint32_t other;
   uint32_t comp_error;
 } sensor_stats_t;
+
+static int16_t led_duty_percent;
+static int8_t led_duty_dir;
 
 static mpu6050_sample_t mpu_sample;
 static bmp280_sample_t bmp_sample;
@@ -56,14 +64,18 @@ static void sensor_mark_failed(bool *ready, uint32_t *fail_ms);
 static void bmp_mark_failed(void);
 static void try_recover_sensors(void);
 static void sensor_stats_reset(sensor_stats_t *stats);
+
 static void sensor_stats_print(const char *name, const sensor_stats_t *stats,
                                bool is_ready);
+
 static uint8_t status_to_telemetry(status_t status);
 static status_t send_frame_with_boundary(const uint8_t *frame, size_t len);
 static void try_send_calib(void);
 static void collect_and_send_sample(void);
 static uint16_t diag_saturate(uint32_t value);
 static void try_send_diag(void);
+static void led_pwm_init(void);
+static void led_set_duty_percent(uint8_t percent);
 
 static void mpu_print_sample(const mpu6050_sample_t *sample) {
   const int16_t values[MPU_SAMPLE_VALUE_COUNT] = {
@@ -183,6 +195,64 @@ static void uptime_report(uint32_t now_ms) {
 
   sensor_stats_reset(&mpu_stats);
   sensor_stats_reset(&bmp_stats);
+}
+
+static void led_pwm_init(void) {
+  volatile uint32_t *const rcc_ahb1enr = (volatile uint32_t *)RCC_AHB1ENR_ADDR;
+  volatile uint32_t *const rcc_apb1enr = (volatile uint32_t *)RCC_APB1ENR_ADDR;
+
+  volatile uint32_t *const tim2_cr1 = (volatile uint32_t *)TIM2_CR1_ADDR;
+  volatile uint32_t *const tim2_ccer = (volatile uint32_t *)TIM2_CCER_ADDR;
+  volatile uint32_t *const tim2_psc = (volatile uint32_t *)TIM2_PSC_ADDR;
+  volatile uint32_t *const tim2_arr = (volatile uint32_t *)TIM2_ARR_ADDR;
+  volatile uint32_t *const tim2_ccmr1 = (volatile uint32_t *)TIM2_CCMR1_ADDR;
+  volatile uint32_t *const tim2_egr = (volatile uint32_t *)TIM2_EGR_ADDR;
+
+  volatile uint32_t *const gpioa_moder = (volatile uint32_t *)GPIOA_MODER_ADDR;
+  volatile uint32_t *const gpioa_afrl = (volatile uint32_t *)GPIOA_AFRL_ADDR;
+
+  volatile uint32_t *const gpioa_otyper =
+      (volatile uint32_t *)GPIOA_OTYPER_ADDR;
+
+  volatile uint32_t *const gpioa_ospeedr =
+      (volatile uint32_t *)GPIOA_OSPEEDR_ADDR;
+
+  volatile uint32_t *const gpioa_pupdr = (volatile uint32_t *)GPIOA_PUPDR_ADDR;
+
+  *rcc_ahb1enr |= RCC_AHB1ENR_GPIOAEN_MASK;
+  (void)*rcc_ahb1enr;
+
+  *rcc_apb1enr |= RCC_APB1ENR_TIM2EN_MASK;
+  (void)*rcc_apb1enr;
+
+  *tim2_cr1 = 0;
+  *tim2_ccer = 0;
+
+  *tim2_psc = LED_PWM_PSC;
+  *tim2_arr = LED_PWM_ARR;
+  *tim2_cr1 |= TIM2_CR1_ARPE_MASK;
+
+  *tim2_ccmr1 &= ~TIM2_CCMR1_CC1S_MASK;
+
+  *tim2_ccmr1 = (*tim2_ccmr1 & ~TIM2_CCMR1_OC1M_MASK) | TIM2_CCMR1_OC1M_PWM1 |
+                TIM2_CCMR1_OC1PE_MASK;
+
+  *tim2_egr = TIM2_EGR_UG_MASK;
+
+  *gpioa_moder = (*gpioa_moder & ~GPIOA_MODER_PA5_MASK) | GPIOA_MODER_PA5_AF;
+  *gpioa_otyper &= ~GPIOA_OTYPER_PA5_MASK;
+  *gpioa_ospeedr &= ~GPIOA_OSPEEDR_PA5_MASK;
+  *gpioa_pupdr &= ~GPIOA_PUPDR_PA5_MASK;
+  *gpioa_afrl = (*gpioa_afrl & ~GPIOA_AFRL_PA5_MASK) | GPIOA_AFRL_PA5_AF1;
+
+  *tim2_ccer |= TIM2_CCER_CC1E_MASK;
+  *tim2_cr1 |= TIM2_CR1_CEN_MASK;
+}
+
+static void led_set_duty_percent(uint8_t percent) {
+  volatile uint32_t *const tim2_ccr1 = (volatile uint32_t *)TIM2_CCR1_ADDR;
+
+  *tim2_ccr1 = percent * LED_PWM_PERIOD_TICKS / LED_PWM_FULL_PERCENT;
 }
 
 static void user_button_init(void) {
@@ -533,18 +603,11 @@ static void try_recover_sensors(void) {
 }
 
 int main(void) {
-  volatile uint32_t *const gpioa_moder = (volatile uint32_t *)GPIOA_MODER_ADDR;
-  volatile uint32_t *const gpioa_bsrr = (volatile uint32_t *)GPIOA_BSRR_ADDR;
-  volatile uint32_t *const rcc_ahb1enr = (volatile uint32_t *)RCC_AHB1ENR_ADDR;
+  led_pwm_init();
+  led_set_duty_percent(0);
 
-  const uint32_t pin_5_mode_mask = GPIOA_MODER_PA5_MASK;
-  const uint32_t pin_5_mode_value = GPIOA_MODER_PA5_OUTPUT;
-
-  *rcc_ahb1enr |= RCC_AHB1ENR_GPIOAEN_MASK;
-  (void)*rcc_ahb1enr;
-
-  *gpioa_moder = (*gpioa_moder & ~pin_5_mode_mask) | pin_5_mode_value;
-  *gpioa_bsrr = GPIOA_BSRR_BS5;
+  led_duty_percent = 0;
+  led_duty_dir = +1;
 
   systick_init();
 
@@ -600,9 +663,8 @@ int main(void) {
     }
   }
 
-  bool led_is_on = true;
   bool first_sample_reported = false;
-  uint32_t last_led_toggle_ms = systick_get_ms();
+  uint32_t last_led_update_ms = systick_get_ms();
   uint32_t last_sample_ms = systick_get_ms();
   uint32_t last_bmp_sample_ms = systick_get_ms();
   uint32_t last_uptime_report_ms = systick_get_ms();
@@ -611,15 +673,20 @@ int main(void) {
   while (1) {
     uint32_t now_ms = systick_get_ms();
 
-    if (systick_elapsed_ms(now_ms, last_led_toggle_ms) >= LED_TOGGLE_DELAY_MS) {
-      if (led_is_on) {
-        *gpioa_bsrr = GPIOA_BSRR_BR5;
-      } else {
-        *gpioa_bsrr = GPIOA_BSRR_BS5;
+    if (systick_elapsed_ms(now_ms, last_led_update_ms) >= LED_BREATH_STEP_MS) {
+      last_led_update_ms = now_ms;
+      int16_t step = (int16_t)led_duty_dir * (int16_t)LED_DUTY_STEP_PERCENT;
+      led_duty_percent += step;
+
+      if (led_duty_percent >= 100) {
+        led_duty_percent = 100;
+        led_duty_dir = -1;
+      } else if (led_duty_percent <= 0) {
+        led_duty_percent = 0;
+        led_duty_dir = +1;
       }
 
-      led_is_on = !led_is_on;
-      last_led_toggle_ms = now_ms;
+      led_set_duty_percent((uint8_t)led_duty_percent);
     }
 
     try_recover_sensors();
