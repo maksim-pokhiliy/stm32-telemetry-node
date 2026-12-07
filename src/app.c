@@ -206,6 +206,7 @@ static void led_pwm_init(void) {
   volatile uint32_t *const tim2_psc = (volatile uint32_t *)TIM2_PSC_ADDR;
   volatile uint32_t *const tim2_arr = (volatile uint32_t *)TIM2_ARR_ADDR;
   volatile uint32_t *const tim2_ccmr1 = (volatile uint32_t *)TIM2_CCMR1_ADDR;
+  volatile uint32_t *const tim2_ccr1 = (volatile uint32_t *)TIM2_CCR1_ADDR;
   volatile uint32_t *const tim2_egr = (volatile uint32_t *)TIM2_EGR_ADDR;
 
   volatile uint32_t *const gpioa_moder = (volatile uint32_t *)GPIOA_MODER_ADDR;
@@ -236,6 +237,8 @@ static void led_pwm_init(void) {
 
   *tim2_ccmr1 = (*tim2_ccmr1 & ~TIM2_CCMR1_OC1M_MASK) | TIM2_CCMR1_OC1M_PWM1 |
                 TIM2_CCMR1_OC1PE_MASK;
+
+  *tim2_ccr1 = 0;
 
   *tim2_egr = TIM2_EGR_UG_MASK;
 
@@ -604,7 +607,6 @@ static void try_recover_sensors(void) {
 
 int main(void) {
   led_pwm_init();
-  led_set_duty_percent(0);
 
   led_duty_percent = 0;
   led_duty_dir = +1;

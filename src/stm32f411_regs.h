@@ -16,7 +16,6 @@
 
 /* GPIOA */
 #define GPIOA_MODER_ADDR 0x40020000u
-#define GPIOA_BSRR_ADDR 0x40020018u
 #define GPIOA_AFRL_ADDR 0x40020020u
 
 #define GPIOA_MODER_PA2_MASK (3u << 4)
@@ -41,7 +40,6 @@
 #define GPIOA_OSPEEDR_PA5_MASK (3u << 10)
 #define GPIOA_PUPDR_PA5_MASK (3u << 10)
 #define GPIOA_OTYPER_PA5_MASK (1u << 5)
-#define GPIOA_OTYPER_PA5_PP (0u << 5)
 
 /* TIM2 */
 #define TIM2_CR1_ADDR 0x40000000u
@@ -63,9 +61,6 @@
 #define TIM2_CCER_CC1E_MASK (1u << 0)
 
 #define TIM2_EGR_UG_MASK (1u << 0)
-
-#define GPIOA_BSRR_BS5 (1u << 5)
-#define GPIOA_BSRR_BR5 (1u << 21)
 
 /* GPIOB */
 #define GPIOB_MODER_ADDR 0x40020400u
