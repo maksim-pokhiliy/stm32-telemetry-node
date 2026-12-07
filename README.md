@@ -192,7 +192,7 @@ Seven-plus years as a software engineer on web products, including real-time dev
 
 ## How this repo is written
 
-All firmware code in this repo is hand-written as part of the learning process (this repo doubles as my C learning log); AI is used for study and review, not code generation.
+All firmware code in this repo is hand-written as part of the learning process (this repo doubles as my C learning log); AI is used for study and review, not code generation. The words around the code are a different case: AI writes the documentation and the commit messages from my decisions and the bench records.
 
 Two footnotes:
 
