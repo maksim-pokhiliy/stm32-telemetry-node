@@ -9,13 +9,14 @@
 #define RCC_AHB1ENR_GPIOAEN_MASK (1u << 0)
 #define RCC_AHB1ENR_GPIOBEN_MASK (1u << 1)
 #define RCC_AHB1ENR_GPIOCEN_MASK (1u << 2)
-#define RCC_APB1ENR_USART2EN_MASK (1u << 17)
 #define RCC_APB1ENR_TIM2EN_MASK (1u << 0)
+#define RCC_APB1ENR_USART2EN_MASK (1u << 17)
 #define RCC_APB1ENR_I2C1EN_MASK (1u << 21)
 #define RCC_APB1RSTR_I2C1RST_MASK (1u << 21)
 
 /* GPIOA */
 #define GPIOA_MODER_ADDR 0x40020000u
+#define GPIOA_BSRR_ADDR 0x40020018u
 #define GPIOA_AFRL_ADDR 0x40020020u
 
 #define GPIOA_MODER_PA2_MASK (3u << 4)
@@ -24,43 +25,15 @@
 
 #define GPIOA_MODER_PA2_AF (2u << 4)
 #define GPIOA_MODER_PA3_AF (2u << 6)
-#define GPIOA_MODER_PA5_AF (2u << 10)
+#define GPIOA_MODER_PA5_OUTPUT (1u << 10)
 
 #define GPIOA_AFRL_PA2_MASK (15u << 8)
 #define GPIOA_AFRL_PA3_MASK (15u << 12)
 #define GPIOA_AFRL_PA2_AF7 (7u << 8)
 #define GPIOA_AFRL_PA3_AF7 (7u << 12)
-#define GPIOA_AFRL_PA5_MASK (15u << 20)
-#define GPIOA_AFRL_PA5_AF1 (1u << 20)
 
-#define GPIOA_OSPEEDR_ADDR 0x40020008u
-#define GPIOA_PUPDR_ADDR 0x4002000Cu
-#define GPIOA_OTYPER_ADDR 0x40020004u
-
-#define GPIOA_OSPEEDR_PA5_MASK (3u << 10)
-#define GPIOA_PUPDR_PA5_MASK (3u << 10)
-#define GPIOA_OTYPER_PA5_MASK (1u << 5)
-
-/* TIM2 */
-#define TIM2_CR1_ADDR 0x40000000u
-#define TIM2_EGR_ADDR 0x40000014u
-#define TIM2_CCMR1_ADDR 0x40000018u
-#define TIM2_CCER_ADDR 0x40000020u
-#define TIM2_PSC_ADDR 0x40000028u
-#define TIM2_ARR_ADDR 0x4000002Cu
-#define TIM2_CCR1_ADDR 0x40000034u
-
-#define TIM2_CR1_CEN_MASK (1u << 0)
-#define TIM2_CR1_ARPE_MASK (1u << 7)
-
-#define TIM2_CCMR1_CC1S_MASK (3u << 0)
-#define TIM2_CCMR1_OC1PE_MASK (1u << 3)
-#define TIM2_CCMR1_OC1M_MASK (7u << 4)
-#define TIM2_CCMR1_OC1M_PWM1 (6u << 4)
-
-#define TIM2_CCER_CC1E_MASK (1u << 0)
-
-#define TIM2_EGR_UG_MASK (1u << 0)
+#define GPIOA_BSRR_BS5 (1u << 5)
+#define GPIOA_BSRR_BR5 (1u << 21)
 
 /* GPIOB */
 #define GPIOB_MODER_ADDR 0x40020400u
@@ -174,5 +147,39 @@
 #define STK_CTRL_ENABLE_MASK (1u << 0)
 #define STK_CTRL_TICKINT_MASK (1u << 1)
 #define STK_CTRL_CLKSOURCE_MASK (1u << 2)
+
+/* TIM2 (servo experiment) */
+#define TIM2_CR1_ADDR 0x40000000u
+#define TIM2_EGR_ADDR 0x40000014u
+#define TIM2_CCMR1_ADDR 0x40000018u
+#define TIM2_CCER_ADDR 0x40000020u
+#define TIM2_PSC_ADDR 0x40000028u
+#define TIM2_ARR_ADDR 0x4000002Cu
+#define TIM2_CCR2_ADDR 0x40000038u
+
+#define TIM2_CR1_CEN_MASK (1u << 0)
+#define TIM2_CR1_ARPE_MASK (1u << 7)
+
+#define TIM2_EGR_UG_MASK (1u << 0)
+
+#define TIM2_CCMR1_OC2M_PWM1 (6u << 12)
+#define TIM2_CCMR1_OC2PE_MASK (1u << 11)
+
+#define TIM2_CCER_CC2E_MASK (1u << 4)
+
+/* GPIOA PA1 (TIM2_CH2) */
+#define GPIOA_OTYPER_ADDR 0x40020004u
+#define GPIOA_OSPEEDR_ADDR 0x40020008u
+#define GPIOA_PUPDR_ADDR 0x4002000Cu
+
+#define GPIOA_MODER_PA1_MASK (3u << 2)
+#define GPIOA_MODER_PA1_AF (2u << 2)
+
+#define GPIOA_AFRL_PA1_MASK (15u << 4)
+#define GPIOA_AFRL_PA1_AF1 (1u << 4)
+
+#define GPIOA_OTYPER_PA1_MASK (1u << 1)
+#define GPIOA_OSPEEDR_PA1_MASK (3u << 2)
+#define GPIOA_PUPDR_PA1_MASK (3u << 2)
 
 #endif
